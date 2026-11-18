@@ -1,4 +1,4 @@
-# 磐石网关 Rocky Gateway bundle patch: inserts this plugin's host+client entry.
+# Rocky Gateway bundle patch: inserts this plugin's host+client entry.
 - insert:
     - id: rocky-gateway
       name: rocky-gateway

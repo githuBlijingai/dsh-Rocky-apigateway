@@ -1,7 +1,7 @@
 {
   "name": "rocky-gateway",
   "version": "1.0.0",
-  "description": "磐石网关 Rocky Gateway：为 DSH 提供 Bot / 群聊多通道 HTTP API，含会话注入、双向通信、通道管理与内置文档。基座 dsh-api-gateway。",
+  "description": "磐石网关 Rocky Gateway：为 DSH 提供 Bot / 群聊多通道 HTTP API，含会话注入、双向通信、通道管理与内置文档。",
   "type": "module",
   "main": "host.js",
   "exports": {
@@ -20,6 +20,7 @@
     "docs/使用说明.md"
   ],
   "keywords": [
+    "rocky-gateway",
     "dsh",
     "plugin",
     "gateway",
@@ -30,7 +31,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/zuoxiang20/dsh-api-gateway.git"
+    "url": "https://github.com/githuBlijingai/dsh-Rocky-apigateway.git"
   },
   "dsh": {
     "bundle": {

@@ -17,8 +17,8 @@ DSH 业务系统 HTTP API 网关对外接口的完整参考。对接开发请以
 - [3.6 模型列表](#36-模型列表)
 - [4. 错误格式](#4-错误格式)
 - [5. 快速开始（对接示例）](#5-快速开始对接示例)
-- [6. Bot 会话桥（fork 新增）](#6-bot-会话桥fork-新增)
-- [7. 多通道（fork 新增）](#7-多通道fork-新增)
+- [6. Bot 会话桥](#6-bot-会话桥)
+- [7. 多通道](#7-多通道)
 - [8. 内置文档与配置](#8-内置文档与配置)
 
 ---
@@ -48,7 +48,7 @@ DSH 业务系统 HTTP API 网关对外接口的完整参考。对接开发请以
 免鉴权。返回：
 
 ```json
-{ "name": "dsh-api-gateway", "version": "23", "enabled": false }
+{ "name": "rocky-gateway", "version": "1.0.0", "enabled": false }
 ```
 
 ### 2.2 查询状态
@@ -391,7 +391,7 @@ curl http://<dsh-host>/api/dsh/task/task-xxx \
 
 ---
 
-## 6. Bot 会话桥（fork 新增）
+## 6. Bot 会话桥
 
 让外部系统直接和某个 Bot 的**真实对话**交互：消息注入进去，回复取出来。
 
@@ -461,7 +461,7 @@ curl -G http://<host>/api/dsh/replies \
 
 ---
 
-## 7. 多通道（fork 新增）
+## 7. 多通道
 
 ### 7.1 概念
 
@@ -603,7 +603,7 @@ curl -X POST 'http://<host>/api/dsh/ch/ch-xxx/messages' \
 
 `GET /api/dsh/_gw/doc`
 
-鉴权：admin token。返回 Markdown 文本，带 `Content-Disposition: attachment`，浏览器会直接下载 `dsh-api-gateway-使用说明.md`。
+鉴权：admin token。返回 Markdown 文本，带 `Content-Disposition: attachment`，浏览器会直接下载 `磐石网关使用说明.md`。
 
 ```bash
 curl -OJ -H "x-api-key: <adminToken>" http://<host>/api/dsh/_gw/doc

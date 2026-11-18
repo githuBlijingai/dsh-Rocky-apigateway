@@ -1,14 +1,15 @@
-# 磐石网关 · Rocky Gateway（dsh-api-gateway 本地 fork）
+# 磐石网关 · Rocky Gateway
 
-> 在官方 `dsh-api-gateway` 基础上扩展的本地版本：新增 **Bot / 群聊多通道**、**插件级双向通信** 和 **通道管理界面**。
+> 为 DSH 提供 Bot 与群聊的 HTTP 通道：消息注入真实会话、回复可被外部取回、每个会话一条独立 URL 和 Token。
+> 附带管理界面与内置文档。
 >
 > - 系统级安装：`dsh plugin --profile ds-bot add "file:/home/lijinghai/DS Bot/rocky-gateway"`
-> - 版本：1.0.0 ｜ 基座：官方 dsh-api-gateway 23.0.3
+> - 版本：1.0.0
 > - 详细中文手册见 `docs/使用说明.md`（也可在设置页点「下载使用说明」）
 
 ---
 
-## 这个 fork 做了什么
+## 功能
 
 | 能力 | 说明 |
 |---|---|
@@ -33,7 +34,7 @@ export PATH="/home/lijinghai/DS Bot/.bin:$PATH"    # 本机 pnpm shim
 dsh plugin --profile ds-bot add "file:/home/lijinghai/DS Bot/rocky-gateway"
 ```
 
-装完重启 DSH，或在插件管理器里把 `include:dsh-api-gateway` 关闭再开启（热重载，不重启也行）。
+装完重启 DSH，或在插件管理器里把 `include:rocky-gateway` 关闭再开启（热重载，不重启也行）。
 
 ### 2. 启用业务端点
 
@@ -139,4 +140,4 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 
 ## 协议
 
-MIT（继承上游）。上游：https://github.com/zuoxiang20/dsh-api-gateway
+MIT

@@ -36,7 +36,7 @@ window.__ModuleLoader__.load({
 				ctl("/status").then((s) => {
 					if (s && s.adminToken) cachedToken = s.adminToken;
 					setStatus(s);
-				}).catch((e) => console.error("[dsh-api-gateway] status:", e.message));
+				}).catch((e) => console.error("[rocky-gateway] status:", e.message));
 			}, []);
 			react.useEffect(() => {
 				refresh();
@@ -88,7 +88,7 @@ window.__ModuleLoader__.load({
 					await ctl("/toggle", "POST", {});
 					refresh();
 				} catch (e) {
-					console.error("[dsh-api-gateway] toggle:", e.message);
+					console.error("[rocky-gateway] toggle:", e.message);
 				}
 			};
 			const title = enabled ? "磐石网关已启用 - 点击停用" : "磐石网关已停用 - 点击启用";
@@ -306,7 +306,7 @@ window.__ModuleLoader__.load({
 					const url = URL.createObjectURL(blob);
 					const a = document.createElement("a");
 					a.href = url;
-					a.download = "dsh-api-gateway-使用说明.md";
+					a.download = "磐石网关使用说明.md";
 					document.body.appendChild(a);
 					a.click();
 					document.body.removeChild(a);

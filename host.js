@@ -36,11 +36,11 @@ const hosts = new Map()
 const sessions = new Map()
 const pending = new Map()
 
-// ---------- Bot 会话桥（fork 新增：双向通信） ----------
+// ---------- Bot 会话桥（双向通信） ----------
 const bridgeReplies = new Map()   // sessionId -> [{id, ts, text, replyTo}]
 const bridgePending = new Map()   // sessionId -> { notifyId, active, buf[], at }
 
-// ---------- 多通道（fork 新增：每个 bot / 群聊一条独立 URL + token） ----------
+// ---------- 多通道：每个 Bot / 群聊一条独立 URL + token ----------
 const channels = new Map() // id -> { id, name, type, targetId, targetName, token, createdAt, log[] }
 
 // ---------- 持久化 ----------
@@ -58,7 +58,7 @@ function writeJsonFile(name, value) {
   try {
     writeFileSync(stateFile(name), JSON.stringify(value, null, 2), 'utf8')
   } catch (err) {
-    console.error(`[dsh-api-gateway] write failed ${name}: ${err?.message ?? err}`)
+    console.error(`[rocky-gateway] write failed ${name}: ${err?.message ?? err}`)
   }
 }
 
@@ -250,7 +250,7 @@ async function attachToNative(ctx, workspace, sessionId) {
     const entity = registry.get(workspace.nativeId)
     if (entity && entity.attachSession) await entity.attachSession(sessionId)
   } catch (err) {
-    console.error(`[dsh-api-gateway] attach failed ${workspace.id}/${sessionId}: ${err?.message ?? err}`)
+    console.error(`[rocky-gateway] attach failed ${workspace.id}/${sessionId}: ${err?.message ?? err}`)
   }
 }
 
@@ -441,7 +441,7 @@ async function createWorkspace(ctx, args) {
       const native = await registry.create(path, name); nativeId = native.id
     } catch (err) { throw httpError(400, 'workspace path invalid or already claimed: ' + (err?.message ?? err)) }
   } else {
-    console.warn('[dsh-api-gateway] workspaceRegistry unavailable; workspace not visible in GUI')
+    console.warn('[rocky-gateway] workspaceRegistry unavailable; workspace not visible in GUI')
   }
   const workspace = { id, name, path, hostSessionId, nativeId, createdAt: Date.now() }
   workspaces.set(id, workspace); await persistWorkspaces()
@@ -507,7 +507,7 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload))
 }
 
-// ---------- Bot 会话桥（fork 新增：双向通信） ----------
+// ---------- Bot 会话桥（双向通信） ----------
 // 注入：sessionController.prompt -> 直接把用户消息放进目标 Bot 的会话，不需要外部中继 Bot
 // 回传：监听 session/event，收集被注入消息所触发那一轮的 assistant/message 文本
 function dshHomeCandidates() {
@@ -590,9 +590,9 @@ function bindBridgeListener(ctx) {
         bridgePending.delete(sid)
       }
     })
-    console.log('[dsh-api-gateway] bot bridge listener bound')
+    console.log('[rocky-gateway] bot bridge listener bound')
   } catch (err) {
-    console.error('[dsh-api-gateway] bot bridge listener failed: ' + (err && err.message ? err.message : err))
+    console.error('[rocky-gateway] bot bridge listener failed: ' + (err && err.message ? err.message : err))
   }
 }
 
@@ -604,7 +604,7 @@ function persistChannels() {
     const arr = [...channels.values()].map((c) => ({ id: c.id, name: c.name, type: c.type, targetId: c.targetId, targetName: c.targetName, token: c.token, createdAt: c.createdAt }))
     writeFileSync(channelsFile(), JSON.stringify(arr, null, 2), 'utf8')
   } catch (err) {
-    console.error('[dsh-api-gateway] persist channels failed: ' + (err && err.message ? err.message : err))
+    console.error('[rocky-gateway] persist channels failed: ' + (err && err.message ? err.message : err))
   }
 }
 
@@ -964,13 +964,13 @@ function buildControlHandler(ctx) {
         if (bizEnabled) {
           if (bizDisposer) { try { bizDisposer() } catch {} bizDisposer = null }
           bizEnabled = false; persistConfig()
-          console.log('[dsh-api-gateway] business API disabled')
+          console.log('[rocky-gateway] business API disabled')
         } else {
           const webServer = ctx.get('webServer')
           if (!webServer) throw httpError(503, 'webServer unavailable')
           bizDisposer = webServer.register({ kind: 'prefix', path: BIZ_PREFIX, handler: buildHandler(ctx) })
           bizEnabled = true; persistConfig()
-          console.log('[dsh-api-gateway] business API enabled: ' + BIZ_PREFIX)
+          console.log('[rocky-gateway] business API enabled: ' + BIZ_PREFIX)
         }
         sendJson(res, 200, { enabled: bizEnabled })
         return
@@ -985,7 +985,7 @@ function buildControlHandler(ctx) {
           throw httpError(500, 'doc unavailable: ' + (err && err.message ? err.message : err))
         }
         res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
-        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent('dsh-api-gateway-使用说明.md'))
+        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent('磐石网关使用说明.md'))
         res.setHeader('Access-Control-Allow-Origin', '*')
         res.writeHead(200)
         res.end(markdown)
@@ -1026,25 +1026,25 @@ export function apply(ctx) {
     const webServer = ctx.get('webServer')
     if (!webServer) {
       writeFileSync(diagFile('gateway-error.txt'), 'apply: webServer unavailable\n', 'utf8')
-      console.error('[dsh-api-gateway] webServer unavailable; control endpoint not registered')
+      console.error('[rocky-gateway] webServer unavailable; control endpoint not registered')
       return
     }
     // 控制端点始终监听（默认开启）
     const ctlDisposer = webServer.register({ kind: 'prefix', path: CTL_PREFIX, handler: buildControlHandler(ctx) })
-    console.log('[dsh-api-gateway] control endpoint ready: ' + CTL_PREFIX)
+    console.log('[rocky-gateway] control endpoint ready: ' + CTL_PREFIX)
     writeFileSync(diagFile('gateway-error.txt'), 'apply: control registered OK\n', 'utf8')
 
     // 业务端点默认关闭；若上次启用过则恢复
     if (bizEnabled) {
       try {
         bizDisposer = webServer.register({ kind: 'prefix', path: BIZ_PREFIX, handler: buildHandler(ctx) })
-        console.log('[dsh-api-gateway] business API restored: ' + BIZ_PREFIX)
+        console.log('[rocky-gateway] business API restored: ' + BIZ_PREFIX)
       } catch (err) {
         bizEnabled = false; persistConfig()
-        console.error('[dsh-api-gateway] restore enable failed: ' + (err?.message ?? err))
+        console.error('[rocky-gateway] restore enable failed: ' + (err?.message ?? err))
       }
     } else {
-      console.log('[dsh-api-gateway] loaded (business API disabled by default; enable via control endpoint)')
+      console.log('[rocky-gateway] loaded (business API disabled by default; enable via control endpoint)')
     }
 
     ctx.effect(() => () => {
@@ -1057,7 +1057,7 @@ export function apply(ctx) {
       writeFileSync(diagFile('gateway-error.txt'),
         'apply THREW: ' + (err?.stack || err?.message || String(err)) + '\n', 'utf8')
     } catch {}
-    console.error('[dsh-api-gateway] apply error:', err)
+    console.error('[rocky-gateway] apply error:', err)
     throw err
   }
 }
