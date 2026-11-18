@@ -1,0 +1,50 @@
+{
+  "name": "rocky-gateway",
+  "version": "1.0.0",
+  "description": "磐石网关 Rocky Gateway：为 DSH 提供 Bot / 群聊多通道 HTTP API，含会话注入、双向通信、通道管理与内置文档。基座 dsh-api-gateway。",
+  "type": "module",
+  "main": "host.js",
+  "exports": {
+    ".": "./host.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "host.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "docs/api.md",
+    "docs/使用说明.md"
+  ],
+  "keywords": [
+    "dsh",
+    "plugin",
+    "gateway",
+    "api",
+    "deepseek-harness",
+    "cordis"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zuoxiang20/dsh-api-gateway.git"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale"
+      ],
+      "platform": "web"
+    }
+  }
+}

@@ -1,0 +1,1065 @@
+// DSH API 网关 —— Host 端（正式插件，随 DSH 启动常驻）
+// 设计：
+//  - 控制端点 /api/dsh/_gw/* 始终监听（默认开启），供 Client UI 查询/开关/配 token
+//  - 业务端点 /api/dsh/* 默认关闭，通过控制端点手动启用
+//  - 状态/用户/工作区持久化在 $DSH_HOME/.dsh-api/
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Buffer } from 'node:buffer'
+
+// 诊断标记目录：优先 $DSH_HOME，其次 ~/.dsh（发布版不硬编码本机路径）
+const DIAG_DIR = process.env.DSH_HOME || join(process.env.HOME || process.env.USERPROFILE || '.', '.dsh')
+function diagFile(name) { return join(DIAG_DIR, name) }
+
+// 加载标记：模块被 import 时立即写入（用于诊断 loader 是否加载了本插件）
+try {
+  writeFileSync(diagFile('gateway-loaded-marker.txt'), 'loaded at ' + new Date().toISOString(), 'utf8')
+} catch {}
+
+export const name = 'rocky-gateway'
+export const inject = ['webServer']
+
+const CTL_PREFIX = '/api/dsh/_gw'
+const BIZ_PREFIX = '/api/dsh'
+const STATE_DIR = '.dsh-api'
+
+let adminToken = 'dsh-admin-2024'
+let bizEnabled = false
+let bizDisposer = null
+let stateDir = null
+let lastCtx = null
+
+const users = new Map()
+const workspaces = new Map()
+const hosts = new Map()
+const sessions = new Map()
+const pending = new Map()
+
+// ---------- Bot 会话桥（fork 新增：双向通信） ----------
+const bridgeReplies = new Map()   // sessionId -> [{id, ts, text, replyTo}]
+const bridgePending = new Map()   // sessionId -> { notifyId, active, buf[], at }
+
+// ---------- 多通道（fork 新增：每个 bot / 群聊一条独立 URL + token） ----------
+const channels = new Map() // id -> { id, name, type, targetId, targetName, token, createdAt, log[] }
+
+// ---------- 持久化 ----------
+function stateFile(name) { return join(stateDir, name) }
+
+function readJsonFile(name) {
+  try {
+    const f = stateFile(name)
+    if (!existsSync(f)) return undefined
+    return JSON.parse(readFileSync(f, 'utf8'))
+  } catch { return undefined }
+}
+
+function writeJsonFile(name, value) {
+  try {
+    writeFileSync(stateFile(name), JSON.stringify(value, null, 2), 'utf8')
+  } catch (err) {
+    console.error(`[dsh-api-gateway] write failed ${name}: ${err?.message ?? err}`)
+  }
+}
+
+function persistUsers() { writeJsonFile('users.json', [...users.values()]) }
+function persistWorkspaces() { writeJsonFile('workspaces.json', [...workspaces.values()]) }
+function persistConfig() { writeJsonFile('gateway-config.json', { adminToken, enabled: bizEnabled }) }
+
+function restore() {
+  const su = readJsonFile('users.json')
+  if (Array.isArray(su)) for (const u of su) if (u && u.apiKey) users.set(u.apiKey, u)
+  const sw = readJsonFile('workspaces.json')
+  if (Array.isArray(sw)) for (const w of sw) if (w && w.id) workspaces.set(w.id, w)
+  const cfg = readJsonFile('gateway-config.json')
+  if (cfg) {
+    if (typeof cfg.adminToken === 'string' && cfg.adminToken) adminToken = cfg.adminToken
+    bizEnabled = !!cfg.enabled
+  }
+}
+
+// ---------- 工具 ----------
+function httpError(statusCode, message) { const e = new Error(message); e.statusCode = statusCode; return e }
+
+function parsePath(url) {
+  const q = url.indexOf('?')
+  const pathname = q === -1 ? url : url.slice(0, q)
+  const query = q === -1 ? '' : url.slice(q + 1)
+  const params = {}
+  for (const part of query.split('&')) {
+    if (!part) continue
+    const eq = part.indexOf('=')
+    const k = eq === -1 ? part : part.slice(0, eq)
+    const v = eq === -1 ? '' : part.slice(eq + 1)
+    let dk = k, dv = v
+    try { dk = decodeURIComponent(k) } catch {}
+    try { dv = decodeURIComponent(v) } catch {}
+    params[dk] = dv
+  }
+  return { pathname, params }
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let body = ''
+    req.setEncoding('utf8')
+    req.on('data', (c) => { body += c })
+    req.on('end', () => resolve(body))
+    req.on('error', reject)
+  })
+}
+
+async function readJson(req) {
+  const body = await readBody(req)
+  if (!body.trim()) return {}
+  try { return JSON.parse(body) } catch { throw httpError(400, 'invalid JSON body') }
+}
+
+function blocksToText(blocks) {
+  if (!Array.isArray(blocks)) return ''
+  return blocks.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
+}
+
+function randId(prefix) { return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) }
+function apiKey() { return 'dsh-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10) }
+function makeMessageId() { return 'msg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12) }
+function memKey(u, w) { return u + ':' + w }
+function memSessionId(u, w) { return 'mem-' + u + '-' + w }
+
+function donorModel(agents) {
+  if (!agents) return { options: {}, presetId: undefined }
+  const roots = agents.roots()
+  const donor = roots.length > 0 ? roots[0] : (agents.list().length > 0 ? agents.list()[0] : undefined)
+  if (!donor) return { options: {}, presetId: undefined }
+  const o = donor.options || {}
+  const options = {}
+  if (o.provider !== undefined) options.provider = o.provider
+  if (o.model !== undefined) options.model = o.model
+  if (o.maxTokens !== undefined) options.maxTokens = o.maxTokens
+  let presetId
+  try {
+    const presets = donor.ctx.get('agentPresets')
+    if (presets !== undefined) presetId = presets.composedPreset(donor.ctx)
+  } catch {}
+  return { options, presetId }
+}
+
+// 从 task 请求体提取可选的模型选择参数（provider/model 必须成对，maxTokens 为正整数）
+function buildAgentOptions(args) {
+  const options = {}
+  const hasProvider = typeof args.provider === 'string' && args.provider.trim().length > 0
+  const hasModel = typeof args.model === 'string' && args.model.trim().length > 0
+  if (hasProvider || hasModel) {
+    if (!hasProvider || !hasModel) throw httpError(400, 'provider and model must be provided together')
+    options.provider = args.provider.trim()
+    options.model = args.model.trim()
+  }
+  if (args.maxTokens !== undefined) {
+    if (!Number.isSafeInteger(args.maxTokens) || args.maxTokens <= 0) throw httpError(400, 'maxTokens must be a positive safe integer')
+    options.maxTokens = args.maxTokens
+  }
+  return options
+}
+
+// 校验并规范化 task 请求中的图片上传（base64 + mediaType 白名单），
+// 交给 DSH 附件服务持久化，返回 { type: 'image', attachment: ref } 消息块
+const IMAGE_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+function decodeCanonicalBase64(data) {
+  if (typeof data !== 'string' || data.length === 0) throw httpError(400, 'image data must be a non-empty base64 string')
+  let decoded
+  try {
+    decoded = Buffer.from(data, 'base64')
+  } catch {
+    throw httpError(400, 'image data is not valid base64')
+  }
+  // 校验 canonical base64（与 DSH attachment 服务的规则一致，提前给出 400 而非平台 500）
+  if (decoded.length === 0 || decoded.toString('base64') !== data) throw httpError(400, 'image data is not canonical base64')
+  return new Uint8Array(decoded)
+}
+
+async function buildImageBlocks(ctx, images) {
+  if (!Array.isArray(images) || images.length === 0) return []
+  const attachments = ctx.get('attachments')
+  if (!attachments || typeof attachments.saveImages !== 'function') throw httpError(503, 'attachments service unavailable')
+  const inputs = images.map((img) => {
+    if (!img || typeof img !== 'object') throw httpError(400, 'each image must be an object { data, mediaType, name? }')
+    const mediaType = typeof img.mediaType === 'string' ? img.mediaType : null
+    if (!mediaType || !IMAGE_MEDIA_TYPES.has(mediaType)) throw httpError(400, 'unsupported image mediaType: ' + mediaType + ' (allowed: image/png, image/jpeg, image/webp, image/gif)')
+    const input = {
+      data: decodeCanonicalBase64(img.data),
+      mediaType,
+    }
+    if (typeof img.name === 'string' && img.name.trim().length > 0) input.name = img.name.trim()
+    return input
+  })
+  let refs
+  try {
+    refs = await attachments.saveImages(inputs)
+  } catch (err) {
+    if (err && typeof err.code === 'string') {
+      const msg = err.message || String(err)
+      throw httpError(400, 'image admission failed: ' + msg)
+    }
+    throw err
+  }
+  return refs.map((ref) => ({ type: 'image', attachment: ref }))
+}
+
+// 读取一个 agent 当前实际使用的 provider/model（优先 session requestContext，其次 agent.options）
+function currentAgentModel(agent) {
+  try {
+    const sc = agent.session && agent.session.requestContext && agent.session.requestContext()
+    if (sc && sc.provider && sc.model) return { provider: sc.provider, model: sc.model }
+  } catch {}
+  const o = agent.options || {}
+  if (o.provider && o.model) return { provider: o.provider, model: o.model }
+  return undefined
+}
+
+// 列出所有已注册 provider 及其模型目录（来自 ctx.llm 服务）
+async function listModelsForGateway(ctx) {
+  const llm = ctx.get('llm')
+  if (!llm) throw httpError(503, 'llm service unavailable')
+  const providers = typeof llm.listProviders === 'function' ? llm.listProviders() : []
+  const out = []
+  for (const p of providers) {
+    const entry = { id: p.id, name: p.name, models: [] }
+    if (typeof llm.listModels === 'function') {
+      try {
+        const models = await llm.listModels(p.id)
+        entry.models = models.map((m) => ({
+          id: m.id,
+          name: m.name,
+          ...(m.description !== undefined ? { description: m.description } : {}),
+        }))
+      } catch (err) {
+        entry.error = err && err.message ? err.message : String(err)
+      }
+    }
+    out.push(entry)
+  }
+  return { providers: out }
+}
+
+// ---------- 原生工作区 attach ----------
+async function attachToNative(ctx, workspace, sessionId) {
+  const registry = ctx.get('workspaceRegistry')
+  if (!registry || !workspace.nativeId) return
+  try {
+    const entity = registry.get(workspace.nativeId)
+    if (entity && entity.attachSession) await entity.attachSession(sessionId)
+  } catch (err) {
+    console.error(`[dsh-api-gateway] attach failed ${workspace.id}/${sessionId}: ${err?.message ?? err}`)
+  }
+}
+
+async function ensureHost(ctx, workspace) {
+  const existing = hosts.get(workspace.id)
+  if (existing) return existing
+  const agents = ctx.get('agents')
+  if (!agents) throw httpError(503, 'agents service unavailable')
+  const live = agents.get(workspace.hostSessionId)
+  if (live) { hosts.set(workspace.id, live); await attachToNative(ctx, workspace, workspace.hostSessionId); return live }
+  try {
+    const handle = await agents.resume({ resumeSessionId: workspace.hostSessionId })
+    hosts.set(workspace.id, handle.agent); await attachToNative(ctx, workspace, workspace.hostSessionId); return handle.agent
+  } catch {}
+  const model = donorModel(agents)
+  const handle = await agents.create({
+    sessionId: workspace.hostSessionId,
+    meta: { cwd: workspace.path },
+    agentOptions: model.options,
+    setup: async (agentCtx) => {
+      const presets = agentCtx.get('agentPresets')
+      if (presets !== undefined) {
+        if (model.presetId !== undefined) await presets.mount(agentCtx, model.presetId)
+        else await presets.mount(agentCtx)
+      }
+    },
+  })
+  hosts.set(workspace.id, handle.agent); await attachToNative(ctx, workspace, workspace.hostSessionId); return handle.agent
+}
+
+async function ensureUserSession(ctx, workspace, userId, requestedOptions) {
+  const key = memKey(userId, workspace.id)
+  const sid = memSessionId(userId, workspace.id)
+  const existing = sessions.get(key)
+  if (existing) return existing
+  const agents = ctx.get('agents')
+  if (!agents) throw httpError(503, 'agents service unavailable')
+  const live = agents.get(sid)
+  if (live) { sessions.set(key, live); await attachToNative(ctx, workspace, sid); return live }
+  try {
+    const handle = await agents.resume({ resumeSessionId: sid })
+    sessions.set(key, handle.agent); await attachToNative(ctx, workspace, sid); return handle.agent
+  } catch {}
+  const model = donorModel(agents)
+  const options = { ...model.options, ...(requestedOptions || {}) }
+  const handle = await agents.create({
+    sessionId: sid,
+    meta: { cwd: workspace.path },
+    agentOptions: options,
+    setup: async (agentCtx) => {
+      const presets = agentCtx.get('agentPresets')
+      if (presets !== undefined) {
+        if (model.presetId !== undefined) await presets.mount(agentCtx, model.presetId)
+        else await presets.mount(agentCtx)
+      }
+    },
+  })
+  sessions.set(key, handle.agent); await attachToNative(ctx, workspace, sid); return handle.agent
+}
+
+async function sessionLastSeq(ctx, sessionId) {
+  const sessionQuery = ctx.get('sessionQuery')
+  if (!sessionQuery) return 0
+  try {
+    const snap = await sessionQuery.readSession(sessionId)
+    return snap.events.length > 0 ? snap.events[snap.events.length - 1].seq : 0
+  } catch { return 0 }
+}
+
+// ---------- 业务处理器 ----------
+async function submitTask(ctx, userId, workspaceId, args) {
+  const workspace = workspaces.get(workspaceId)
+  if (!workspace) throw httpError(404, 'workspace not found')
+  const prompt = typeof args.prompt === 'string' && args.prompt.trim().length > 0 ? args.prompt : null
+  if (!prompt) throw httpError(400, 'prompt is required')
+  const requested = buildAgentOptions(args)
+  await ensureHost(ctx, workspace)
+  const agent = await ensureUserSession(ctx, workspace, userId, requested)
+  // 会话已存在且请求了不同模型 → 明确报错（模型在会话创建时固化）
+  if (requested.provider && requested.model) {
+    const current = currentAgentModel(agent)
+    if (current && (current.provider !== requested.provider || current.model !== requested.model)) {
+      throw httpError(409, 'model mismatch: this persistent session already runs ' + current.provider + '/' + current.model + '; use a different workspace or clear memory (DELETE /api/dsh/memory) to change model')
+    }
+  }
+  const imageBlocks = await buildImageBlocks(ctx, args.images)
+  const lastSeq = await sessionLastSeq(ctx, agent.session.id)
+  const content = [{ type: 'text', text: prompt }, ...imageBlocks]
+  const message = { id: makeMessageId(), role: 'user', content, source: { kind: 'user' } }
+  agent.followup(message)
+  const taskId = randId('task')
+  pending.set(taskId, { userId, workspaceId, sessionId: agent.session.id, lastSeq, submittedAt: Date.now() })
+  const modelInfo = requested.provider ? { provider: requested.provider, model: requested.model } : currentAgentModel(agent)
+  return { taskId, sessionId: agent.session.id, workspaceId, userId, ...(modelInfo ? { model: modelInfo } : {}) }
+}
+
+function findPendingByUser(userId, taskId) {
+  const rec = pending.get(taskId)
+  return rec && rec.userId === userId ? rec : undefined
+}
+
+async function getTask(ctx, userId, taskId) {
+  const rec = pending.get(taskId) || findPendingByUser(userId, taskId)
+  if (!rec || rec.userId !== userId) throw httpError(404, 'task not found')
+  const sessionQuery = ctx.get('sessionQuery')
+  const agents = ctx.get('agents')
+  let output = ''
+  let messages = []
+  let running = true
+  if (sessionQuery) {
+    try {
+      const snap = await sessionQuery.readSession(rec.sessionId)
+      for (const ev of snap.events) {
+        if ((ev.type === 'user/message' || ev.type === 'assistant/message') && ev.seq > rec.lastSeq) {
+          const role = ev.type === 'user/message' ? 'user' : 'assistant'
+          const text = role === 'user' ? blocksToText(ev.data.content) : blocksToText(ev.data.message.content)
+          messages.push({ role, seq: ev.seq, text })
+          if (role === 'assistant' && text) output = text
+        }
+      }
+      let open = 0
+      for (const ev of snap.events) {
+        if (ev.type === 'turn/start') open += 1
+        else if (ev.type === 'turn/end') open = Math.max(0, open - 1)
+      }
+      const live = agents ? agents.get(rec.sessionId) : undefined
+      running = open > 0 || (live !== undefined && live.status === 'running')
+    } catch { throw httpError(404, 'task session not found') }
+  }
+  return { taskId, status: running ? 'running' : 'done', output, messages, sessionId: rec.sessionId, workspaceId: rec.workspaceId, submittedAt: rec.submittedAt }
+}
+
+function cancelTask(taskId) {
+  const rec = pending.get(taskId)
+  if (!rec) throw httpError(404, 'task not found')
+  pending.delete(taskId)
+  return { taskId, cancelled: true }
+}
+
+async function getMemory(ctx, user, workspaceId) {
+  const workspace = workspaces.get(workspaceId)
+  if (!workspace) throw httpError(404, 'workspace not found')
+  const sid = memSessionId(user.id, workspaceId)
+  const sessionQuery = ctx.get('sessionQuery')
+  const messages = []
+  if (sessionQuery) {
+    try {
+      const snap = await sessionQuery.readSession(sid)
+      for (const ev of snap.events) {
+        if (ev.type === 'user/message') messages.push({ role: 'user', seq: ev.seq, text: blocksToText(ev.data.content) })
+        else if (ev.type === 'assistant/message') messages.push({ role: 'assistant', seq: ev.seq, text: blocksToText(ev.data.message.content) })
+      }
+    } catch {}
+  }
+  return { userId: user.id, workspaceId, sessionId: sid, messages }
+}
+
+function clearMemory(user, workspaceId) {
+  const key = memKey(user.id, workspaceId)
+  sessions.delete(key); pending.clear()
+  return { userId: user.id, workspaceId, cleared: true, note: 'session reference dropped; history remains in DSH persistence' }
+}
+
+function createUser(args) {
+  const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : 'user-' + users.size
+  const id = randId('u'); const key = apiKey()
+  const user = { id, name, apiKey: key, createdAt: Date.now() }
+  users.set(key, user); persistUsers()
+  return { id, name, apiKey: key, createdAt: user.createdAt }
+}
+
+function deleteUser(userId) {
+  for (const [key, u] of users) {
+    if (u.id === userId) { users.delete(key); persistUsers(); return { deleted: true, id: userId } }
+  }
+  throw httpError(404, 'user not found')
+}
+
+async function createWorkspace(ctx, args) {
+  const path = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null
+  if (!path) throw httpError(400, 'path is required')
+  const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : path
+  const id = randId('ws'); const hostSessionId = 'host-' + id
+  let nativeId
+  const registry = ctx.get('workspaceRegistry')
+  if (registry) {
+    try {
+      const native = await registry.create(path, name); nativeId = native.id
+    } catch (err) { throw httpError(400, 'workspace path invalid or already claimed: ' + (err?.message ?? err)) }
+  } else {
+    console.warn('[dsh-api-gateway] workspaceRegistry unavailable; workspace not visible in GUI')
+  }
+  const workspace = { id, name, path, hostSessionId, nativeId, createdAt: Date.now() }
+  workspaces.set(id, workspace); await persistWorkspaces()
+  try {
+    await ensureHost(ctx, workspace)
+  } catch (err) {
+    workspaces.delete(id); await persistWorkspaces()
+    if (registry && nativeId) { try { await registry.delete(nativeId) } catch {} }
+    throw httpError(400, 'workspace path invalid or host agent creation failed: ' + (err?.message ?? err))
+  }
+  return { id, name, path, hostSessionId, nativeId, createdAt: workspace.createdAt }
+}
+
+async function deleteWorkspace(ctx, workspaceId) {
+  const workspace = workspaces.get(workspaceId)
+  if (!workspace) throw httpError(404, 'workspace not found')
+  const registry = ctx.get('workspaceRegistry')
+  if (registry && workspace.nativeId) { try { await registry.delete(workspace.nativeId) } catch {} }
+  hosts.delete(workspaceId)
+  for (const [k, v] of sessions) if (k.endsWith(':' + workspaceId)) sessions.delete(k)
+  for (const [k, v] of pending) if (v.workspaceId === workspaceId) pending.delete(k)
+  workspaces.delete(workspaceId); await persistWorkspaces()
+  return { deleted: true, id: workspaceId }
+}
+
+function listWorkspaces() {
+  return [...workspaces.values()].map((w) => ({ id: w.id, name: w.name, path: w.path, hostSessionId: w.hostSessionId, nativeId: w.nativeId || null, createdAt: w.createdAt }))
+}
+
+function authKey(req) {
+  const headers = req.headers || {}
+  return headers['x-api-key'] || (typeof headers.authorization === 'string' && headers.authorization.startsWith('Bearer ') ? headers.authorization.slice(7) : null)
+}
+
+function requireAdmin(req) {
+  const key = authKey(req)
+  if (key !== adminToken) throw httpError(401, 'admin key required')
+  return 'admin'
+}
+
+function requireUser(req) {
+  const key = authKey(req)
+  if (!key) throw httpError(401, 'api key required')
+  const user = users.get(key)
+  if (!user) throw httpError(401, 'invalid api key')
+  return user
+}
+
+function requireAnyUser(req) {
+  const key = authKey(req)
+  if (key && key === adminToken) return { id: 'admin', name: 'admin' }
+  const user = key ? users.get(key) : undefined
+  if (!user) throw httpError(401, 'api key or admin token required')
+  return user
+}
+
+function sendJson(res, status, payload) {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, Authorization')
+  res.writeHead(status)
+  res.end(JSON.stringify(payload))
+}
+
+// ---------- Bot 会话桥（fork 新增：双向通信） ----------
+// 注入：sessionController.prompt -> 直接把用户消息放进目标 Bot 的会话，不需要外部中继 Bot
+// 回传：监听 session/event，收集被注入消息所触发那一轮的 assistant/message 文本
+function dshHomeCandidates() {
+  const home = process.env.HOME || process.env.USERPROFILE || '.'
+  const list = []
+  if (process.env.DSH_HOME) list.push(process.env.DSH_HOME)
+  list.push(join(home, '.ds-bot'), join(home, '.dsh'))
+  return [...new Set(list)]
+}
+
+// Bot/群聊的团队数据在 ds-bot 的 DSH_HOME/bot 下；不同安装可能把 DSH_HOME 放在
+// ~/.ds-bot 或 ~/.dsh，按候选目录找，找不到再用第一个。
+function botStatePath() {
+  const candidates = dshHomeCandidates()
+  for (const home of candidates) {
+    const file = join(home, 'bot', 'state.json')
+    if (existsSync(file)) return file
+  }
+  return join(candidates[0], 'bot', 'state.json')
+}
+
+function readBots() {
+  try {
+    const raw = JSON.parse(readFileSync(botStatePath(), 'utf8'))
+    const bots = raw && raw.bots ? raw.bots : {}
+    return Object.entries(bots).map(([id, b]) => ({ id, name: (b && b.name) || '', role: (b && b.role) || '' }))
+  } catch {
+    return []
+  }
+}
+
+function resolveBotSession(target) {
+  if (typeof target !== 'string' || !target) throw httpError(400, 'bot is required (bot name or session id)')
+  const bots = readBots()
+  const hit = bots.find((b) => b.id === target) || bots.find((b) => b.name === target)
+  if (hit) return hit
+  if (target.startsWith('session-')) return { id: target, name: target, role: '' }
+  throw httpError(404, 'bot not found: ' + target)
+}
+
+function textOfBlocks(blocks) {
+  return (Array.isArray(blocks) ? blocks : [])
+    .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('\n')
+}
+
+function bindBridgeListener(ctx) {
+  try {
+    ctx.on('session/event', (session, event) => {
+      const sid = session && session.id
+      if (!sid) return
+      const p = bridgePending.get(sid)
+      if (!p) return
+      if (Date.now() - p.at > 15 * 60 * 1000) { bridgePending.delete(sid); return }
+      const type = event && event.type
+      if (type === 'user/message') {
+        const rpcId = event.data && event.data.source ? event.data.source.rpcId : undefined
+        // 注入消息一到位就开始攒这一轮的助手输出。紧跟其后的 runtime-context 等
+        // 系统消息也会带 user/message 事件，不能因为「不是我们的 rpcId」就清掉待回复状态。
+        if (rpcId === p.notifyId) p.active = true
+        return
+      }
+      if (type === 'assistant/message' && p.active) {
+        const text = textOfBlocks(event.data && event.data.message ? event.data.message.content : undefined)
+        if (text) p.buf.push(text)
+        return
+      }
+      if (type === 'turn/end' && p.active) {
+        const text = p.buf.join('\n\n').trim()
+        if (text) {
+          const list = bridgeReplies.get(sid) || []
+          list.push({ id: 'rep-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8), ts: Date.now(), text, replyTo: p.notifyId })
+          while (list.length > 200) list.shift()
+          bridgeReplies.set(sid, list)
+          for (const ch of channels.values()) {
+            if (ch.type === 'bot' && ch.targetId === sid) pushChannelLog(ch, { id: 'rep-' + Date.now().toString(36), ts: Date.now(), from: 'bot', text })
+          }
+        }
+        bridgePending.delete(sid)
+      }
+    })
+    console.log('[dsh-api-gateway] bot bridge listener bound')
+  } catch (err) {
+    console.error('[dsh-api-gateway] bot bridge listener failed: ' + (err && err.message ? err.message : err))
+  }
+}
+
+// ---------- 多通道 ----------
+function channelsFile() { return stateFile('channels.json') }
+
+function persistChannels() {
+  try {
+    const arr = [...channels.values()].map((c) => ({ id: c.id, name: c.name, type: c.type, targetId: c.targetId, targetName: c.targetName, token: c.token, createdAt: c.createdAt }))
+    writeFileSync(channelsFile(), JSON.stringify(arr, null, 2), 'utf8')
+  } catch (err) {
+    console.error('[dsh-api-gateway] persist channels failed: ' + (err && err.message ? err.message : err))
+  }
+}
+
+function restoreChannels() {
+  const raw = readJsonPath(channelsFile())
+  if (!Array.isArray(raw)) return
+  for (const c of raw) {
+    if (!c || typeof c.id !== 'string' || typeof c.token !== 'string') continue
+    channels.set(c.id, { ...c, log: [] })
+  }
+}
+
+function readJsonPath(file) {
+  try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return undefined }
+}
+
+function readRooms() {
+  const raw = readJsonPath(botStatePath())
+  const rooms = raw && raw.rooms ? raw.rooms : {}
+  return Object.values(rooms).map((r) => ({ id: r.id, name: r.name || r.id, admin: r.admin, members: r.members || [], mode: r.mode }))
+}
+
+function listTargets() {
+  const bots = readBots().map((b) => ({ kind: 'bot', name: b.name, id: b.id, role: b.role }))
+  const groups = readRooms().map((r) => ({ kind: 'group', name: r.name, id: r.id, mode: r.mode, members: (r.members || []).length }))
+  return { bots, groups, targets: [...bots, ...groups] }
+}
+
+function newChannelId() { return 'ch-' + Date.now().toString(36).slice(-6) + Math.random().toString(36).slice(2, 6) }
+function newChannelToken() { return 'chk-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12) }
+
+function resolveChannelTarget(type, target) {
+  if (type === 'bot') {
+    const bots = readBots()
+    const hit = bots.find((b) => b.id === target) || bots.find((b) => b.name === target)
+    if (!hit) throw httpError(404, 'bot target not found: ' + target)
+    return { targetId: hit.id, targetName: hit.name }
+  }
+  if (type === 'group') {
+    const rooms = readRooms()
+    const hit = rooms.find((r) => r.id === target) || rooms.find((r) => r.name === target)
+    if (!hit) throw httpError(404, 'group target not found: ' + target)
+    return { targetId: hit.id, targetName: hit.name }
+  }
+  throw httpError(400, 'type must be bot or group')
+}
+
+function createChannel(args, origin) {
+  const type = args && args.type
+  const name = args && typeof args.name === 'string' ? args.name.trim() : ''
+  const resolved = resolveChannelTarget(type, args && args.target)
+  const channel = {
+    id: newChannelId(),
+    name: name || resolved.targetName,
+    type,
+    targetId: resolved.targetId,
+    targetName: resolved.targetName,
+    token: newChannelToken(),
+    createdAt: Date.now(),
+    log: [],
+  }
+  channels.set(channel.id, channel)
+  persistChannels()
+  return channelPublic(channel, origin)
+}
+
+function channelPublic(c, origin) {
+  const path = '/api/dsh/ch/' + c.id + '/messages'
+  return { id: c.id, name: c.name, type: c.type, targetId: c.targetId, targetName: c.targetName, token: c.token, createdAt: c.createdAt, path, ...(origin ? { endpoint: origin + path } : {}) }
+}
+
+function listChannels(origin) { return [...channels.values()].map((c) => channelPublic(c, origin)) }
+
+function deleteChannel(id) {
+  if (!channels.has(id)) throw httpError(404, 'channel not found')
+  channels.delete(id)
+  persistChannels()
+  return { deleted: true, id }
+}
+
+function rotateChannelToken(id, origin) {
+  const c = channels.get(id)
+  if (!c) throw httpError(404, 'channel not found')
+  c.token = newChannelToken()
+  persistChannels()
+  return channelPublic(c, origin)
+}
+
+function requireChannel(req, id) {
+  const c = channels.get(id)
+  if (!c) throw httpError(404, 'channel not found')
+  const key = authKey(req)
+  if (key !== c.token) throw httpError(401, 'channel token required')
+  return c
+}
+
+function groupLedgerPath(roomId) {
+  const candidates = dshHomeCandidates()
+  for (const home of candidates) {
+    const file = join(home, 'bot', 'ledger', 'group-' + roomId + '.jsonl')
+    if (existsSync(file)) return file
+  }
+  return join(candidates[0], 'bot', 'ledger', 'group-' + roomId + '.jsonl')
+}
+
+function readGroupMessages(channel, since) {
+  const file = groupLedgerPath(channel.targetId)
+  let lines = []
+  try { lines = readFileSync(file, 'utf8').split('\n') } catch { lines = [] }
+  const out = []
+  for (const line of lines) {
+    if (!line.trim()) continue
+    let rec
+    try { rec = JSON.parse(line) } catch { continue }
+    if (rec.who === undefined || typeof rec.text !== 'string') continue
+    const ts = Number(rec.time || 0)
+    if (ts <= since) continue
+    out.push({
+      id: 'gm-' + (rec.seq !== undefined ? rec.seq : ts),
+      ts,
+      from: rec.who === 'User' ? 'user' : 'bot',
+      who: rec.who,
+      text: rec.text,
+    })
+  }
+  return out
+}
+
+function channelOfTarget(type, targetId, origin) {
+  for (const c of channels.values()) {
+    if (c.type === type && c.targetId === targetId) return channelPublic(c, origin)
+  }
+  return null
+}
+
+function findChannelsByTarget(type, target, origin) {
+  if (type !== 'bot' && type !== 'group') throw httpError(400, 'type must be bot or group')
+  const resolved = resolveChannelTarget(type, target)
+  const matched = [...channels.values()]
+    .filter((c) => c.type === type && c.targetId === resolved.targetId)
+    .map((c) => channelPublic(c, origin))
+  return { type, targetName: resolved.targetName, targetId: resolved.targetId, channels: matched }
+}
+
+// 外部前端自助绑定用：一次拿到所有 Bot 与群聊，以及它们已有的通道（含 token）。
+function listChats(origin) {
+  const bots = readBots()
+  const groups = readRooms()
+  const nameOf = (id) => {
+    const hit = bots.find((b) => b.id === id)
+    return hit ? hit.name : id
+  }
+  return {
+    bots: bots.map((b) => ({
+      kind: 'bot', name: b.name, id: b.id, role: b.role,
+      channel: channelOfTarget('bot', b.id, origin),
+    })),
+    groups: groups.map((g) => ({
+      kind: 'group', name: g.name, id: g.id, mode: g.mode,
+      members: (g.members || []).map(nameOf),
+      channel: channelOfTarget('group', g.id, origin),
+    })),
+  }
+}
+
+function pushChannelLog(channel, entry) {
+  channel.log.push(entry)
+  while (channel.log.length > 500) channel.log.shift()
+}
+
+async function channelSend(ctx, channel, args) {
+  const text = args && typeof args.text === 'string' ? args.text.trim() : ''
+  if (!text) throw httpError(400, 'text is required')
+  const sc = ctx.get('sessionController')
+  if (!sc || typeof sc.prompt !== 'function') throw httpError(503, 'sessionController unavailable')
+  const requestId = 'chm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+  const from = args && typeof args.from === 'string' && args.from.trim() ? args.from.trim() : ''
+  const body = from ? '[' + from + ' 的消息]\n' + text : text
+  if (channel.type === 'group') {
+    await sc.prompt({ sessionId: channel.targetId, requestId, mode: 'queue', content: [{ type: 'text', text: body }] }, new AbortController().signal)
+    return { ok: true, id: requestId, channel: channel.id, sessionId: channel.targetId }
+  }
+  const target = resolveBotSession(channel.targetId)
+  bridgePending.set(target.id, { notifyId: requestId, active: false, buf: [], at: Date.now() })
+  pushChannelLog(channel, { id: requestId, ts: Date.now(), from: 'user', text })
+  try {
+    await sc.prompt({ sessionId: target.id, requestId, mode: 'queue', content: [{ type: 'text', text: body }] }, new AbortController().signal)
+  } catch (err) {
+    bridgePending.delete(target.id)
+    throw httpError(500, 'prompt failed: ' + (err && err.message ? err.message : err))
+  }
+  return { ok: true, id: requestId, channel: channel.id, sessionId: target.id }
+}
+
+function channelMessages(channel, since) {
+  if (channel.type === 'group') return { channel: channel.id, type: 'group', messages: readGroupMessages(channel, since) }
+  const entries = channel.log.filter((e) => e.ts > since).map((e) => ({ id: e.id, ts: e.ts, from: e.from, who: e.from === 'user' ? 'User' : channel.targetName, text: e.text }))
+  return { channel: channel.id, type: 'bot', messages: entries }
+}
+
+async function notifyBot(ctx, args) {
+  const target = resolveBotSession(args && args.bot)
+  const text = args && typeof args.text === 'string' ? args.text.trim() : ''
+  if (!text) throw httpError(400, 'text is required')
+  const sc = ctx.get('sessionController')
+  if (!sc || typeof sc.prompt !== 'function') throw httpError(503, 'sessionController unavailable')
+  const notifyId = 'ntf-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+  const from = args && typeof args.from === 'string' && args.from.trim() ? args.from.trim() : ''
+  const body = from ? '[' + from + ' 的消息]\n' + text : text
+  bridgePending.set(target.id, { notifyId, active: false, buf: [], at: Date.now() })
+  try {
+    await sc.prompt({ sessionId: target.id, requestId: notifyId, content: [{ type: 'text', text: body }] }, new AbortController().signal)
+  } catch (err) {
+    bridgePending.delete(target.id)
+    throw httpError(500, 'prompt failed: ' + (err && err.message ? err.message : err))
+  }
+  return { ok: true, bot: target.name, sessionId: target.id, notifyId }
+}
+
+function listReplies(target, since) {
+  const bot = resolveBotSession(target)
+  const list = bridgeReplies.get(bot.id) || []
+  const sinceTs = Number(since || 0)
+  return { bot: bot.name, sessionId: bot.id, replies: list.filter((r) => r.ts > sinceTs) }
+}
+
+function listBots() {
+  return readBots().map((b) => ({ name: b.name, id: b.id, role: b.role }))
+}
+
+// ---------- 业务路由 ----------
+function buildHandler(ctx) {
+  return async (req, res) => {
+    try {
+      if (req.method === 'OPTIONS') { sendJson(res, 204, {}); return }
+      const { pathname, params } = parsePath(req.url || '/')
+      const rest = pathname.startsWith(BIZ_PREFIX) ? pathname.slice(BIZ_PREFIX.length) : pathname
+      const segments = rest.split('/').filter(Boolean)
+      if (segments.length === 0) { sendJson(res, 200, { name: 'rocky-gateway', version: '1.0.0', enabled: true }); return }
+      let payload
+      const origin = (req.headers['x-forwarded-proto'] || 'http') + '://' + (req.headers.host || '127.0.0.1')
+      if (segments[0] === 'targets') {
+        requireAnyUser(req)
+        if (req.method !== 'GET' || segments.length !== 1) throw httpError(404, 'targets endpoint not found')
+        payload = listTargets()
+      } else if (segments[0] === 'chats') {
+        requireAnyUser(req)
+        if (req.method !== 'GET' || segments.length !== 1) throw httpError(404, 'chats endpoint not found')
+        payload = listChats(origin)
+      } else if (segments[0] === 'channels') {
+        if (req.method === 'GET' && segments.length === 2 && segments[1] === 'by-target') {
+          requireAnyUser(req)
+          payload = findChannelsByTarget(params.type, params.target, origin)
+        } else if (req.method === 'GET' && segments.length === 1) {
+          requireAnyUser(req)
+          payload = listChannels(origin)
+        } else {
+          requireAdmin(req)
+          if (req.method === 'POST' && segments.length === 1) payload = createChannel(await readJson(req), origin)
+          else if (req.method === 'DELETE' && segments.length === 2) payload = deleteChannel(segments[1])
+          else if (req.method === 'POST' && segments.length === 3 && segments[2] === 'rotate') payload = rotateChannelToken(segments[1], origin)
+          else throw httpError(404, 'channels endpoint not found')
+        }
+      } else if (segments[0] === 'ch' && segments.length >= 2) {
+        const channelId = segments[1]
+        if (segments.length === 3 && segments[2] === 'messages') {
+          const channel = requireChannel(req, channelId)
+          if (req.method === 'POST') payload = await channelSend(ctx, channel, await readJson(req))
+          else if (req.method === 'GET') payload = channelMessages(channel, Number(params.since || 0))
+          else throw httpError(404, 'channel messages endpoint not found')
+        } else if (segments.length === 2 && req.method === 'GET') {
+          const channel = requireChannel(req, channelId)
+          payload = { channel: channelPublic(channel, origin), target: channel.targetName, type: channel.type }
+        } else throw httpError(404, 'channel endpoint not found')
+      } else if (segments[0] === 'bots') {
+        requireAnyUser(req)
+        if (req.method !== 'GET' || segments.length !== 1) throw httpError(404, 'bots endpoint not found')
+        payload = listBots()
+      } else if (segments[0] === 'notify') {
+        requireAnyUser(req)
+        if (req.method !== 'POST' || segments.length !== 1) throw httpError(404, 'notify endpoint not found')
+        payload = await notifyBot(ctx, await readJson(req))
+      } else if (segments[0] === 'replies') {
+        requireAnyUser(req)
+        if (req.method !== 'GET' || segments.length !== 1) throw httpError(404, 'replies endpoint not found')
+        payload = listReplies(params.bot, params.since)
+      } else if (segments[0] === 'health') {
+        const subagents = ctx.get('subagents')
+        payload = { ok: true, providers: subagents ? subagents.list() : [], users: users.size, workspaces: workspaces.size }
+      } else if (segments[0] === 'models') {
+        requireUser(req)
+        if (req.method === 'GET' && segments.length === 1) payload = await listModelsForGateway(ctx)
+        else throw httpError(404, 'models endpoint not found')
+      } else if (segments[0] === 'users') {
+        requireAdmin(req)
+        if (req.method === 'POST' && segments.length === 1) payload = createUser(await readJson(req))
+        else if (req.method === 'GET' && segments.length === 1) payload = [...users.values()].map((u) => ({ id: u.id, name: u.name, apiKey: u.apiKey, createdAt: u.createdAt }))
+        else if (req.method === 'DELETE' && segments.length === 2) payload = deleteUser(segments[1])
+        else throw httpError(404, 'users endpoint not found')
+      } else if (segments[0] === 'workspaces') {
+        requireAdmin(req)
+        if (req.method === 'POST' && segments.length === 1) payload = await createWorkspace(ctx, await readJson(req))
+        else if (req.method === 'GET' && segments.length === 1) payload = listWorkspaces()
+        else if (req.method === 'DELETE' && segments.length === 2) payload = await deleteWorkspace(ctx, segments[1])
+        else throw httpError(404, 'workspaces endpoint not found')
+      } else if (segments[0] === 'task') {
+        const user = requireUser(req)
+        if (req.method === 'POST' && segments.length === 1) {
+          const args = await readJson(req)
+          if (typeof args.workspaceId !== 'string' || !args.workspaceId) throw httpError(400, 'workspaceId is required')
+          payload = await submitTask(ctx, user.id, args.workspaceId, args)
+        } else if (req.method === 'GET' && segments.length === 2) payload = await getTask(ctx, user.id, segments[1])
+        else if (req.method === 'POST' && segments.length === 3 && segments[2] === 'cancel') payload = cancelTask(segments[1])
+        else throw httpError(404, 'task endpoint not found')
+      } else if (segments[0] === 'memory') {
+        const user = requireUser(req)
+        if (req.method === 'GET' && segments.length === 1) {
+          const workspaceId = params.workspace || params.workspaceId
+          if (!workspaceId) throw httpError(400, 'workspace query param required')
+          payload = await getMemory(ctx, user, workspaceId)
+        } else if (req.method === 'DELETE' && segments.length === 1) {
+          const workspaceId = params.workspace || params.workspaceId
+          if (!workspaceId) throw httpError(400, 'workspace query param required')
+          payload = clearMemory(user, workspaceId)
+        } else throw httpError(404, 'memory endpoint not found')
+      } else throw httpError(404, 'unknown endpoint')
+      sendJson(res, 200, payload)
+    } catch (err) {
+      const status = err && err.statusCode ? err.statusCode : 500
+      sendJson(res, status, { error: err && err.message ? err.message : String(err) })
+    }
+  }
+}
+
+// ---------- 控制端点（始终监听） ----------
+function buildControlHandler(ctx) {
+  return async (req, res) => {
+    try {
+      if (req.method === 'OPTIONS') { sendJson(res, 204, {}); return }
+      const { pathname } = parsePath(req.url || '/')
+      const rest = pathname.startsWith(CTL_PREFIX) ? pathname.slice(CTL_PREFIX.length) : pathname
+      const segments = rest.split('/').filter(Boolean)
+      if (segments.length === 0) {
+        sendJson(res, 200, { name: 'rocky-gateway', version: '1.0.0', enabled: bizEnabled })
+        return
+      }
+      const op = segments[0]
+      if (op === 'status') {
+        if (req.method !== 'GET') throw httpError(405, 'method not allowed')
+        sendJson(res, 200, { enabled: bizEnabled, adminToken, users: users.size, workspaces: workspaces.size })
+        return
+      }
+      // 以下操作需 admin token
+      requireAdmin(req)
+      if (op === 'toggle') {
+        if (req.method !== 'POST') throw httpError(405, 'method not allowed')
+        if (bizEnabled) {
+          if (bizDisposer) { try { bizDisposer() } catch {} bizDisposer = null }
+          bizEnabled = false; persistConfig()
+          console.log('[dsh-api-gateway] business API disabled')
+        } else {
+          const webServer = ctx.get('webServer')
+          if (!webServer) throw httpError(503, 'webServer unavailable')
+          bizDisposer = webServer.register({ kind: 'prefix', path: BIZ_PREFIX, handler: buildHandler(ctx) })
+          bizEnabled = true; persistConfig()
+          console.log('[dsh-api-gateway] business API enabled: ' + BIZ_PREFIX)
+        }
+        sendJson(res, 200, { enabled: bizEnabled })
+        return
+      }
+      if (op === 'doc') {
+        if (req.method !== 'GET') throw httpError(405, 'method not allowed')
+        let markdown = ''
+        try {
+          const dir = dirname(fileURLToPath(import.meta.url))
+          markdown = readFileSync(join(dir, 'docs', '使用说明.md'), 'utf8')
+        } catch (err) {
+          throw httpError(500, 'doc unavailable: ' + (err && err.message ? err.message : err))
+        }
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
+        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent('dsh-api-gateway-使用说明.md'))
+        res.setHeader('Access-Control-Allow-Origin', '*')
+        res.writeHead(200)
+        res.end(markdown)
+        return
+      }
+      if (op === 'config') {
+        if (req.method !== 'GET') throw httpError(405, 'method not allowed')
+        sendJson(res, 200, { path: stateFile('gateway-config.json'), config: { adminToken, enabled: bizEnabled } })
+        return
+      }
+      if (op === 'setToken') {
+        if (req.method !== 'POST') throw httpError(405, 'method not allowed')
+        const args = await readJson(req)
+        const token = args && typeof args.token === 'string' && args.token.trim() ? args.token.trim() : null
+        if (!token) throw httpError(400, 'token required')
+        adminToken = token; persistConfig()
+        sendJson(res, 200, { ok: true, adminToken })
+        return
+      }
+      throw httpError(404, 'unknown control op')
+    } catch (err) {
+      const status = err && err.statusCode ? err.statusCode : 500
+      sendJson(res, status, { error: err && err.message ? err.message : String(err) })
+    }
+  }
+}
+
+export function apply(ctx) {
+  try {
+    lastCtx = ctx
+    const home = process.env.DSH_HOME || join(process.env.HOME || process.env.USERPROFILE || '.', '.dsh')
+    stateDir = join(home, STATE_DIR)
+    try { mkdirSync(stateDir, { recursive: true }) } catch {}
+    restore()
+    restoreChannels()
+    bindBridgeListener(ctx)
+
+    const webServer = ctx.get('webServer')
+    if (!webServer) {
+      writeFileSync(diagFile('gateway-error.txt'), 'apply: webServer unavailable\n', 'utf8')
+      console.error('[dsh-api-gateway] webServer unavailable; control endpoint not registered')
+      return
+    }
+    // 控制端点始终监听（默认开启）
+    const ctlDisposer = webServer.register({ kind: 'prefix', path: CTL_PREFIX, handler: buildControlHandler(ctx) })
+    console.log('[dsh-api-gateway] control endpoint ready: ' + CTL_PREFIX)
+    writeFileSync(diagFile('gateway-error.txt'), 'apply: control registered OK\n', 'utf8')
+
+    // 业务端点默认关闭；若上次启用过则恢复
+    if (bizEnabled) {
+      try {
+        bizDisposer = webServer.register({ kind: 'prefix', path: BIZ_PREFIX, handler: buildHandler(ctx) })
+        console.log('[dsh-api-gateway] business API restored: ' + BIZ_PREFIX)
+      } catch (err) {
+        bizEnabled = false; persistConfig()
+        console.error('[dsh-api-gateway] restore enable failed: ' + (err?.message ?? err))
+      }
+    } else {
+      console.log('[dsh-api-gateway] loaded (business API disabled by default; enable via control endpoint)')
+    }
+
+    ctx.effect(() => () => {
+      try { ctlDisposer() } catch {}
+      if (bizDisposer) { try { bizDisposer() } catch {} }
+      pending.clear()
+    })
+  } catch (err) {
+    try {
+      writeFileSync(diagFile('gateway-error.txt'),
+        'apply THREW: ' + (err?.stack || err?.message || String(err)) + '\n', 'utf8')
+    } catch {}
+    console.error('[dsh-api-gateway] apply error:', err)
+    throw err
+  }
+}
+
+export { lastCtx }
