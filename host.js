@@ -842,6 +842,111 @@ async function channelHistory(ctx, channel, since, limit) {
   return { channel: channel.id, type: 'bot', messages }
 }
 
+// 团队主 Bot 的会话：创建 Bot / 群聊这类操作由它用团队工具执行。
+function mainBotRef() {
+  const raw = readJsonPath(botStatePath()) || {}
+  const bots = raw.bots || {}
+  const ids = Array.isArray(raw.mainBotIds) ? raw.mainBotIds : []
+  for (const id of ids) if (bots[id]) return { id, name: bots[id].name }
+  const first = Object.entries(bots)[0]
+  if (first) return { id: first[0], name: first[1].name }
+  return undefined
+}
+
+function findBotByName(name) {
+  return readBots().find((b) => b.name === name)
+}
+
+function findRoomByName(name) {
+  return readRooms().find((r) => r.name === name)
+}
+
+async function waitFor(readFn, predicate, timeoutMs) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    const hit = readFn().find(predicate)
+    if (hit) return hit
+    await new Promise((r) => setTimeout(r, 800))
+  }
+  return undefined
+}
+
+// 创建 Bot：把结构化参数转成一条给主 Bot 的明确指令，等它执行完，再从团队状态里确认结果。
+async function createBotViaAgent(ctx, args, origin) {
+  const name = args && typeof args.name === 'string' ? args.name.trim() : ''
+  if (!name) throw httpError(400, 'name is required')
+  const role = args && typeof args.role === 'string' && args.role.trim() ? args.role.trim() : '执行'
+  const instructions = args && typeof args.instructions === 'string' && args.instructions.trim()
+    ? args.instructions.trim()
+    : '按用户要求完成分配到的任务，中文回复，简洁。'
+  const main = mainBotRef()
+  if (!main) throw httpError(503, 'team main bot unavailable')
+  const waitSeconds = Math.min(Math.max(Number((args && args.waitSeconds) || 90), 10), 180)
+  const text = '请用 create_bot 创建一个 Bot，参数如下：\n'
+    + '- 名字：' + name + '\n'
+    + '- 角色标签（2-4 个字）：' + role + '\n'
+    + '- 职责说明：' + instructions + '\n'
+    + '创建完成后只回复一行：CREATED ' + name
+  const cmd = await notifyAndWait(ctx, { bot: main.name, text, waitSeconds })
+  const created = await waitFor(readBots, (b) => b.name === name, Math.max(waitSeconds * 1000 - (cmd.waitedMs || 0), 5000))
+  if (!created) return { ok: false, stage: 'create', agentReply: cmd.reply, note: '主 Bot 未在等待时间内创建出同名 Bot' }
+  let channel = null
+  if (args.channel !== false) {
+    channel = createChannel({ type: 'bot', target: created.name, name: (args.channelName || created.name + ' 接口') }, origin)
+  }
+  return { ok: true, bot: { name: created.name, id: created.id, role: created.role }, channel }
+}
+
+async function createGroupViaAgent(ctx, args, origin) {
+  const name = args && typeof args.name === 'string' ? args.name.trim() : ''
+  if (!name) throw httpError(400, 'name is required')
+  const members = Array.isArray(args.members) ? args.members.filter((m) => typeof m === 'string' && m.trim()).map((m) => m.trim()) : []
+  if (members.length === 0) throw httpError(400, 'members is required (bot names)')
+  const main = mainBotRef()
+  if (!main) throw httpError(503, 'team main bot unavailable')
+  const waitSeconds = Math.min(Math.max(Number((args && args.waitSeconds) || 90), 10), 180)
+  const text = '请用 create_group 创建一个群聊，参数如下：\n'
+    + '- 名称：' + name + '\n'
+    + '- 成员：' + members.join('、') + '\n'
+    + (args.admin ? '- 管理员：' + args.admin + '\n' : '')
+    + '创建完成后只回复一行：CREATED ' + name
+  const cmd = await notifyAndWait(ctx, { bot: main.name, text, waitSeconds })
+  const created = await waitFor(readRooms, (r) => r.name === name, Math.max(waitSeconds * 1000 - (cmd.waitedMs || 0), 5000))
+  if (!created) return { ok: false, stage: 'create', agentReply: cmd.reply, note: '主 Bot 未在等待时间内创建出同名群聊' }
+  let channel = null
+  if (args.channel !== false) {
+    channel = createChannel({ type: 'group', target: created.name, name: (args.channelName || created.name + ' 接口') }, origin)
+  }
+  return { ok: true, group: { name: created.name, id: created.id, members: created.members }, channel }
+}
+
+// 指令模式：给 Bot 发一条消息并等它这一轮回复，方便外部系统做「创建 Bot/群聊」这类
+// 需要 Bot 团队工具的事（插件本身没有创建 Bot/群聊的权限）。
+async function notifyAndWait(ctx, args) {
+  const target = resolveBotSession(args && (args.bot || args.session))
+  const text = args && typeof args.text === 'string' ? args.text.trim() : ''
+  if (!text) throw httpError(400, 'text is required')
+  const waitMs = Math.min(Math.max(Number((args && args.waitSeconds) || 60), 5), 180) * 1000
+  const sc = ctx.get('sessionController')
+  if (!sc || typeof sc.prompt !== 'function') throw httpError(503, 'sessionController unavailable')
+  const requestId = 'cmd-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8)
+  const startedAt = Date.now()
+  bridgePending.set(target.id, { notifyId: requestId, active: false, buf: [], at: startedAt })
+  try {
+    await sc.prompt({ sessionId: target.id, requestId, mode: 'queue', content: [{ type: 'text', text }] }, new AbortController().signal)
+  } catch (err) {
+    bridgePending.delete(target.id)
+    throw httpError(500, 'prompt failed: ' + (err && err.message ? err.message : err))
+  }
+  while (Date.now() - startedAt < waitMs) {
+    const list = bridgeReplies.get(target.id) || []
+    const hit = list.find((r) => r.replyTo === requestId)
+    if (hit) return { ok: true, bot: target.name, sessionId: target.id, commandId: requestId, waitedMs: Date.now() - startedAt, reply: hit.text }
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  return { ok: false, bot: target.name, sessionId: target.id, commandId: requestId, waitedMs: Date.now() - startedAt, reply: null, note: '超过等待时间还没回复；它仍可能在处理，稍后用 /replies 按 bot 取' }
+}
+
 function channelMessages(channel, since) {
   if (channel.type === 'group') return { channel: channel.id, type: 'group', messages: readGroupMessages(channel, since) }
   const entries = channel.log.filter((e) => e.ts > since).map((e) => ({ id: e.id, ts: e.ts, from: e.from, who: e.from === 'user' ? 'User' : channel.targetName, text: e.text }))
@@ -911,6 +1016,18 @@ function buildHandler(ctx) {
           else if (req.method === 'POST' && segments.length === 3 && segments[2] === 'rotate') payload = rotateChannelToken(segments[1], origin)
           else throw httpError(404, 'channels endpoint not found')
         }
+      } else if (segments[0] === 'agents' && segments.length === 2 && segments[1] === 'command') {
+        requireAdmin(req)
+        if (req.method !== 'POST') throw httpError(404, 'agents/command endpoint not found')
+        payload = await notifyAndWait(ctx, await readJson(req))
+      } else if (segments[0] === 'agents' && segments.length === 2 && segments[1] === 'create-bot') {
+        requireAdmin(req)
+        if (req.method !== 'POST') throw httpError(404, 'agents/create-bot endpoint not found')
+        payload = await createBotViaAgent(ctx, await readJson(req), origin)
+      } else if (segments[0] === 'agents' && segments.length === 2 && segments[1] === 'create-group') {
+        requireAdmin(req)
+        if (req.method !== 'POST') throw httpError(404, 'agents/create-group endpoint not found')
+        payload = await createGroupViaAgent(ctx, await readJson(req), origin)
       } else if (segments[0] === 'history') {
         requireAdmin(req)
         if (req.method !== 'GET' || segments.length !== 1) throw httpError(404, 'history endpoint not found')

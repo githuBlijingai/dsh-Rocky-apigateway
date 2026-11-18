@@ -676,3 +676,76 @@ curl -G 'http://<host>/api/dsh/history' \
 ```
 
 适合还没建通道、但想先看某个 Bot 历史的情况。
+
+---
+
+## 9. 创建 Bot 与群聊
+
+插件本身没有创建 Bot/群聊的权限，创建动作由 DS Bot 团队的主 Bot 用团队工具执行。这三个接口把「下发指令 → 等待 → 确认结果」封装好了。
+
+### 9.1 通用指令
+
+`POST /api/dsh/agents/command`（admin token）
+
+```json
+{ "bot": "主bot", "text": "把「数据分析」的角色标签改成 分析", "waitSeconds": 60 }
+```
+
+返回：
+
+```json
+{ "ok": true, "bot": "主bot", "commandId": "cmd-…", "waitedMs": 8200, "reply": "已修改" }
+```
+
+超时返回 `ok:false`，仍可用 `GET /replies` 取后续回复。
+
+### 9.2 创建 Bot
+
+`POST /api/dsh/agents/create-bot`（admin token）
+
+```json
+{
+  "name": "数据分析",
+  "role": "分析",
+  "instructions": "负责看数据、出结论，中文回复",
+  "channelName": "数据分析接口",
+  "channel": true,
+  "waitSeconds": 90
+}
+```
+
+返回：
+
+```json
+{
+  "ok": true,
+  "bot": { "name": "数据分析", "id": "session-…", "role": "分析" },
+  "channel": { "id": "ch-…", "token": "chk-…", "endpoint": "…" }
+}
+```
+
+- `channel` 默认 `true`：创建成功后自动建通道；传 `false` 跳过
+- `waitSeconds` 范围 10～180，默认 90
+- 成功与否以团队状态里能否查到同名 Bot 为准，不看主 Bot 的措辞
+
+### 9.3 创建群聊
+
+`POST /api/dsh/agents/create-group`（admin token）
+
+```json
+{
+  "name": "数据分析组",
+  "members": ["数据分析", "网关桥"],
+  "admin": "数据分析",
+  "channelName": "数据分析组接口",
+  "waitSeconds": 120
+}
+```
+
+`members` 必须是已存在的 Bot 名字；返回 `group` + `channel`。
+
+### 9.4 限制
+
+1. 主 Bot 必须在线且空闲，忙时会排队或超时
+2. `ok:false` 不代表一定失败，稍后 `GET /chats` 确认
+3. 重名会被主 Bot 拒绝或改名，建议先查重

@@ -114,8 +114,11 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | POST/GET | `/api/dsh/ch/:id/messages` | 通道 token | 通道收发消息 |
 | GET | `/api/dsh/ch/:id/history` | 通道 token | 通道所属会话的完整历史（`?since=&limit=`） |
 | GET | `/api/dsh/history` | admin | 任意 Bot 会话历史（`?session=名字或id&limit=`） |
+| POST | `/api/dsh/agents/command` | admin | 给 Bot 下发指令并等回复 |
+| POST | `/api/dsh/agents/create-bot` | admin | 创建 Bot（可自动建通道） |
+| POST | `/api/dsh/agents/create-group` | admin | 创建群聊（可自动建通道） |
 
-完整请求/响应示例见 **[docs/api.md](docs/api.md)**。
+完整请求/响应示例见 **[docs/api.md](docs/api.md)**；外部客户端从零对接见 **[docs/对接文档.md](docs/对接文档.md)**。
 
 ---
 
