@@ -17,7 +17,8 @@
     "README.md",
     "LICENSE",
     "docs/api.md",
-    "docs/使用说明.md"
+    "docs/磐石网关使用手册.md",
+    "docs/磐石网关-外部对接文档.md"
   ],
   "keywords": [
     "rocky-gateway",

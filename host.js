@@ -1152,7 +1152,7 @@ function buildControlHandler(ctx) {
         let markdown = ''
         try {
           const dir = dirname(fileURLToPath(import.meta.url))
-          markdown = readFileSync(join(dir, 'docs', '使用说明.md'), 'utf8')
+          markdown = readFileSync(join(dir, 'docs', '磐石网关使用手册.md'), 'utf8')
         } catch (err) {
           throw httpError(500, 'doc unavailable: ' + (err && err.message ? err.message : err))
         }

@@ -5,7 +5,7 @@
 >
 > - 系统级安装：`dsh plugin --profile ds-bot add "file:/home/lijinghai/DS Bot/rocky-gateway"`
 > - 版本：1.0.0
-> - 详细中文手册见 `docs/使用说明.md`（也可在设置页点「下载使用说明」）
+> - 详细中文手册见 `docs/磐石网关使用手册.md`（也可在设置页点「下载使用说明」）
 
 ---
 
@@ -118,7 +118,7 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | POST | `/api/dsh/agents/create-bot` | admin | 创建 Bot（可自动建通道） |
 | POST | `/api/dsh/agents/create-group` | admin | 创建群聊（可自动建通道） |
 
-完整请求/响应示例见 **[docs/api.md](docs/api.md)**；外部客户端从零对接见 **[docs/对接文档.md](docs/对接文档.md)**。
+完整请求/响应示例见 **[docs/api.md](docs/api.md)**；外部客户端从零对接见 **[docs/磐石网关-外部对接文档.md](docs/磐石网关-外部对接文档.md)**。
 
 ---
 
