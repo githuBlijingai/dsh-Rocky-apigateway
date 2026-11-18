@@ -799,6 +799,49 @@ async function channelSend(ctx, channel, args) {
   return { ok: true, id: requestId, channel: channel.id, sessionId: target.id }
 }
 
+// 读取 Bot 会话的历史：直接读 DSH 会话存储，跨重启保留。
+// 只取用户真正说的话和助手文本，跳过 runtime-context / skill-catalog 等系统注入。
+async function readBotHistory(ctx, sessionId, since, limit) {
+  const sessionQuery = ctx.get('sessionQuery')
+  if (!sessionQuery || typeof sessionQuery.readSession !== 'function') throw httpError(503, 'sessionQuery unavailable')
+  let snap
+  try {
+    snap = await sessionQuery.readSession(sessionId)
+  } catch (err) {
+    throw httpError(404, 'session not found: ' + sessionId)
+  }
+  const out = []
+  for (const ev of snap.events || []) {
+    const ts = Number(ev.time || 0)
+    if (since && ts <= since) continue
+    if (ev.type === 'user/message') {
+      const source = ev.data && ev.data.source ? ev.data.source : {}
+      const kind = typeof source.kind === 'string' ? source.kind : ''
+      if (kind !== 'user' && kind !== '') continue // 跳过 runtime-context 等系统消息
+      const text = blocksToText(ev.data && ev.data.content)
+      if (!text) continue
+      out.push({ id: 'h-' + ev.seq, ts, seq: ev.seq, from: 'user', who: 'User', text })
+    } else if (ev.type === 'assistant/message') {
+      const text = blocksToText(ev.data && ev.data.message ? ev.data.message.content : undefined)
+      if (!text) continue
+      out.push({ id: 'h-' + ev.seq, ts, seq: ev.seq, from: 'bot', who: 'assistant', text })
+    }
+  }
+  const capped = limit > 0 ? out.slice(-limit) : out
+  return capped
+}
+
+async function channelHistory(ctx, channel, since, limit) {
+  if (channel.type === 'group') {
+    const all = readGroupMessages(channel, since)
+    return { channel: channel.id, type: 'group', messages: limit > 0 ? all.slice(-limit) : all }
+  }
+  const bot = resolveBotSession(channel.targetId)
+  const messages = await readBotHistory(ctx, bot.id, since, limit)
+  for (const m of messages) if (m.from === 'bot') m.who = bot.name
+  return { channel: channel.id, type: 'bot', messages }
+}
+
 function channelMessages(channel, since) {
   if (channel.type === 'group') return { channel: channel.id, type: 'group', messages: readGroupMessages(channel, since) }
   const entries = channel.log.filter((e) => e.ts > since).map((e) => ({ id: e.id, ts: e.ts, from: e.from, who: e.from === 'user' ? 'User' : channel.targetName, text: e.text }))
@@ -868,6 +911,14 @@ function buildHandler(ctx) {
           else if (req.method === 'POST' && segments.length === 3 && segments[2] === 'rotate') payload = rotateChannelToken(segments[1], origin)
           else throw httpError(404, 'channels endpoint not found')
         }
+      } else if (segments[0] === 'history') {
+        requireAdmin(req)
+        if (req.method !== 'GET' || segments.length !== 1) throw httpError(404, 'history endpoint not found')
+        const sessionRef = params.session
+        if (!sessionRef) throw httpError(400, 'session query param required')
+        const limit = Math.min(Math.max(Number(params.limit || 100), 1), 500)
+        const target = resolveBotSession(sessionRef)
+        payload = { sessionId: target.id, name: target.name, messages: await readBotHistory(ctx, target.id, Number(params.since || 0), limit) }
       } else if (segments[0] === 'ch' && segments.length >= 2) {
         const channelId = segments[1]
         if (segments.length === 3 && segments[2] === 'messages') {
@@ -875,6 +926,10 @@ function buildHandler(ctx) {
           if (req.method === 'POST') payload = await channelSend(ctx, channel, await readJson(req))
           else if (req.method === 'GET') payload = channelMessages(channel, Number(params.since || 0))
           else throw httpError(404, 'channel messages endpoint not found')
+        } else if (segments.length === 3 && segments[2] === 'history' && req.method === 'GET') {
+          const channel = requireChannel(req, channelId)
+          const limit = Math.min(Math.max(Number(params.limit || 100), 1), 500)
+          payload = await channelHistory(ctx, channel, Number(params.since || 0), limit)
         } else if (segments.length === 2 && req.method === 'GET') {
           const channel = requireChannel(req, channelId)
           payload = { channel: channelPublic(channel, origin), target: channel.targetName, type: channel.type }

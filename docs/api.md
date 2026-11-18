@@ -632,3 +632,47 @@ curl -OJ -H "x-api-key: <adminToken>" http://<host>/api/dsh/_gw/doc
 - 「打开配置文件」「下载使用说明」
 
 > 客户端 JS 更新后需要刷新一次页面。
+
+### 7.8 读取历史记录
+
+**通道所属会话的历史（通道 token）**
+
+`GET /api/dsh/ch/<通道id>/history?since=<毫秒>&limit=<条数>`
+
+```bash
+curl -G 'http://<host>/api/dsh/ch/ch-xxx/history' \
+  -H 'x-api-key: chk-xxx' \
+  --data-urlencode 'limit=50'
+```
+
+- `limit` 默认 100，最大 500，取的是**最新的 N 条**
+- `since` 可选，过滤掉更早的消息
+- Bot 通道：直接读 DSH 会话存储，**跨重启保留**，包含通道创建之前的对话
+- 群聊通道：读 group ledger，同样是完整历史
+
+返回：
+
+```json
+{
+  "channel": "ch-xxx",
+  "type": "bot",
+  "messages": [
+    { "id": "h-372", "seq": 372, "ts": 1794985811589, "from": "user", "who": "User", "text": "…" },
+    { "id": "h-375", "seq": 375, "ts": 1794985812901, "from": "bot", "who": "网关桥", "text": "…" }
+  ]
+}
+```
+
+系统注入的消息（runtime context、skill catalog 之类）会被过滤掉，只留真人说的话和助手回复。
+
+**任意 Bot 会话的历史（admin token）**
+
+`GET /api/dsh/history?session=<Bot 名字或 session id>&limit=50`
+
+```bash
+curl -G 'http://<host>/api/dsh/history' \
+  -H 'x-api-key: <adminToken>' \
+  --data-urlencode 'session=网关桥' --data-urlencode 'limit=20'
+```
+
+适合还没建通道、但想先看某个 Bot 历史的情况。

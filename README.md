@@ -112,6 +112,8 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | POST/DELETE | `/api/dsh/channels` | admin | 建通道 / 删通道 |
 | POST | `/api/dsh/channels/:id/rotate` | admin | 轮换通道 token |
 | POST/GET | `/api/dsh/ch/:id/messages` | 通道 token | 通道收发消息 |
+| GET | `/api/dsh/ch/:id/history` | 通道 token | 通道所属会话的完整历史（`?since=&limit=`） |
+| GET | `/api/dsh/history` | admin | 任意 Bot 会话历史（`?session=名字或id&limit=`） |
 
 完整请求/响应示例见 **[docs/api.md](docs/api.md)**。
 
