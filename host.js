@@ -1157,7 +1157,7 @@ function buildControlHandler(ctx) {
           throw httpError(500, 'doc unavailable: ' + (err && err.message ? err.message : err))
         }
         res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
-        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent('磐石网关使用说明.md'))
+        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent('磐石网关使用手册.md'))
         res.setHeader('Access-Control-Allow-Origin', '*')
         res.writeHead(200)
         res.end(markdown)
