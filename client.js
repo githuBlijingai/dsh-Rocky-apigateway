@@ -277,10 +277,28 @@ window.__ModuleLoader__.load({
 			const [error, setError] = react.useState(null);
 			const [configView, setConfigView] = react.useState(null);
 			const [docState, setDocState] = react.useState("");
+			const [pub, setPub] = react.useState(null);
+			const [pubPort, setPubPort] = react.useState(8787);
 
 			react.useEffect(() => {
 				if (status && status.adminToken) setToken(status.adminToken);
 			}, [status && status.adminToken]);
+
+			const loadPub = react.useCallback(() => {
+				ctl("/public").then((p) => {
+					setPub(p);
+					if (p && p.port) setPubPort(p.port);
+				}).catch(() => {});
+			}, []);
+			react.useEffect(() => { loadPub() }, [loadPub]);
+
+			const togglePub = async () => {
+				setError(null);
+				try {
+					const p = await ctl("/public", "POST", { enabled: !(pub && pub.enabled), port: Number(pubPort) || 8787 });
+					setPub(p);
+				} catch (e) { setError("对外监听: " + e.message); }
+			};
 
 			const enabled = !!(status && status.enabled);
 
@@ -362,6 +380,36 @@ window.__ModuleLoader__.load({
 						style: Object.assign({}, S.btn("#6ca4f0"), { marginTop: "8px", padding: "5px 14px", fontSize: "13px" }),
 					}, saved ? "已保存" : "保存 Token"),
 				])),
+				row(react.createElement("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, [
+					react.createElement("span", { key: "l", style: Object.assign({}, S.muted, { fontSize: "13px" }) }, "对外监听"),
+					react.createElement("input", {
+						key: "p", type: "number", min: 1, max: 65535, value: pubPort,
+						onChange: (e) => setPubPort(e.target.value),
+						style: Object.assign({}, S.input, { width: "90px", padding: "4px 8px", fontFamily: "inherit" }),
+					}),
+					react.createElement("button", {
+						key: "t", onClick: togglePub,
+						style: Object.assign({}, S.btn(pub && pub.enabled ? "#f08a6a" : "#4fc47a"), { padding: "5px 14px", fontSize: "13px" }),
+					}, pub && pub.enabled ? "关闭对外" : "开启对外"),
+					react.createElement("span", {
+						key: "s",
+						style: { fontSize: "12px", color: pub && pub.enabled ? "#4fc47a" : "rgba(160,160,160,0.8)" },
+					}, pub && pub.enabled ? "● 0.0.0.0:" + pub.port + " 已监听" : "○ 仅本机"),
+				])),
+				pub && pub.enabled ? row(react.createElement("div", {
+					style: {
+						padding: "8px 10px", borderRadius: "8px", fontFamily: "monospace", fontSize: "12px",
+						background: "rgba(240,180,90,0.08)", border: "1px solid rgba(240,180,90,0.35)",
+						wordBreak: "break-all", whiteSpace: "pre-wrap",
+					},
+				}, [
+					"外部机器可用地址：",
+					...(pub.addresses && pub.addresses.length ? pub.addresses.map((a) => "  " + a) : ["  （未检测到非回环网卡地址）"]),
+					"",
+					"只转发 /api/dsh/*，其他路径一律 403；需要 token 才能调用。",
+					"命中次数：" + (pub.hits || 0),
+					"⚠ 明文 HTTP 传 token，跨网段建议再加 TLS 反代与 IP 白名单。",
+				].join("\n"))) : null,
 				row(react.createElement("div", null, [
 					react.createElement("button", {
 						key: "cfg", onClick: openConfig,

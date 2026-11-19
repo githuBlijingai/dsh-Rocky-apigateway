@@ -6,6 +6,8 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createServer, request as httpProxyRequest } from 'node:http'
+import { networkInterfaces } from 'node:os'
 import { Buffer } from 'node:buffer'
 
 // 诊断标记目录：优先 $DSH_HOME，其次 ~/.dsh（发布版不硬编码本机路径）
@@ -36,6 +38,9 @@ const hosts = new Map()
 const sessions = new Map()
 const pending = new Map()
 
+// ---------- 对外监听（只转发 /api/dsh/*，其他路径一律拒绝） ----------
+const publicRelay = { enabled: false, port: 8787, server: null, hits: 0, lastHitAt: 0, startedAt: 0 }
+
 // ---------- Bot 会话桥（双向通信） ----------
 const bridgeReplies = new Map()   // sessionId -> [{id, ts, text, replyTo}]
 const bridgePending = new Map()   // sessionId -> { notifyId, active, buf[], at }
@@ -64,7 +69,13 @@ function writeJsonFile(name, value) {
 
 function persistUsers() { writeJsonFile('users.json', [...users.values()]) }
 function persistWorkspaces() { writeJsonFile('workspaces.json', [...workspaces.values()]) }
-function persistConfig() { writeJsonFile('gateway-config.json', { adminToken, enabled: bizEnabled }) }
+function persistConfig() {
+  writeJsonFile('gateway-config.json', {
+    adminToken,
+    enabled: bizEnabled,
+    publicRelay: { enabled: publicRelay.enabled, port: publicRelay.port },
+  })
+}
 
 function restore() {
   const su = readJsonFile('users.json')
@@ -72,6 +83,10 @@ function restore() {
   const sw = readJsonFile('workspaces.json')
   if (Array.isArray(sw)) for (const w of sw) if (w && w.id) workspaces.set(w.id, w)
   const cfg = readJsonFile('gateway-config.json')
+  if (cfg && cfg.publicRelay) {
+    publicRelay.enabled = cfg.publicRelay.enabled === true
+    if (Number.isInteger(cfg.publicRelay.port) && cfg.publicRelay.port > 0) publicRelay.port = cfg.publicRelay.port
+  }
   if (cfg) {
     if (typeof cfg.adminToken === 'string' && cfg.adminToken) adminToken = cfg.adminToken
     bizEnabled = !!cfg.enabled
@@ -496,6 +511,89 @@ function requireAnyUser(req) {
   const user = key ? users.get(key) : undefined
   if (!user) throw httpError(401, 'api key or admin token required')
   return user
+}
+
+// ---------- 对外监听 ----------
+function relayTarget() {
+  const url = process.env.DSH_WEB_URL || 'http://127.0.0.1:37901'
+  try {
+    const u = new URL(url)
+    return { host: u.hostname, port: Number(u.port || 80) }
+  } catch {
+    return { host: '127.0.0.1', port: 37901 }
+  }
+}
+
+function stopPublicRelay() {
+  if (publicRelay.server) {
+    try { publicRelay.server.close() } catch {}
+    publicRelay.server = null
+  }
+  publicRelay.enabled = false
+}
+
+function startPublicRelay(port) {
+  stopPublicRelay()
+  const target = relayTarget()
+  const server = createServer((req, res) => {
+    const path = req.url || '/'
+    if (!path.startsWith('/api/dsh')) {
+      res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
+      res.end(JSON.stringify({ error: 'only /api/dsh/* is reachable through the public relay' }))
+      return
+    }
+    publicRelay.hits += 1
+    publicRelay.lastHitAt = Date.now()
+    const headers = { ...req.headers, host: target.host + ':' + target.port }
+    if (!headers['x-forwarded-for'] && req.socket && req.socket.remoteAddress) headers['x-forwarded-for'] = req.socket.remoteAddress
+    const upstream = httpProxyRequest({ host: target.host, port: target.port, method: req.method, path, headers }, (up) => {
+      res.writeHead(up.statusCode || 502, up.headers)
+      up.pipe(res)
+    })
+    upstream.on('error', (err) => {
+      if (!res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify({ error: 'relay upstream failed: ' + (err && err.message ? err.message : err) }))
+      } else {
+        res.end()
+      }
+    })
+    req.pipe(upstream)
+  })
+  server.on('error', (err) => {
+    publicRelay.server = null
+    publicRelay.enabled = false
+    persistConfig()
+    console.error('[rocky-gateway] public relay failed: ' + (err && err.message ? err.message : err))
+  })
+  server.listen(port, '0.0.0.0', () => {
+    publicRelay.server = server
+    publicRelay.enabled = true
+    publicRelay.port = port
+    publicRelay.startedAt = Date.now()
+    persistConfig()
+    console.log('[rocky-gateway] public relay listening on 0.0.0.0:' + port + ' -> ' + target.host + ':' + target.port)
+  })
+}
+
+function publicRelayStatus() {
+  return {
+    enabled: publicRelay.enabled,
+    port: publicRelay.port,
+    addresses: publicRelay.enabled ? (listLocalIpv4().map((ip) => 'http://' + ip + ':' + publicRelay.port + '/api/dsh')) : [],
+    hits: publicRelay.hits,
+    lastHitAt: publicRelay.lastHitAt || null,
+    startedAt: publicRelay.startedAt || null,
+    scope: 'only /api/dsh/*',
+  }
+}
+
+function listLocalIpv4() {
+  try {
+    return Object.values(networkInterfaces()).flat().filter((n) => n && n.family === 'IPv4' && !n.internal).map((n) => n.address)
+  } catch {
+    return []
+  }
 }
 
 function sendJson(res, status, payload) {
@@ -1126,7 +1224,7 @@ function buildControlHandler(ctx) {
       const op = segments[0]
       if (op === 'status') {
         if (req.method !== 'GET') throw httpError(405, 'method not allowed')
-        sendJson(res, 200, { enabled: bizEnabled, adminToken, users: users.size, workspaces: workspaces.size })
+        sendJson(res, 200, { enabled: bizEnabled, adminToken, users: users.size, workspaces: workspaces.size, public: publicRelayStatus() })
         return
       }
       // 以下操作需 admin token
@@ -1145,6 +1243,22 @@ function buildControlHandler(ctx) {
           console.log('[rocky-gateway] business API enabled: ' + BIZ_PREFIX)
         }
         sendJson(res, 200, { enabled: bizEnabled })
+        return
+      }
+      if (op === 'public') {
+        if (req.method === 'GET') { sendJson(res, 200, publicRelayStatus()); return }
+        if (req.method !== 'POST') throw httpError(405, 'method not allowed')
+        const args = await readJson(req)
+        if (args && args.enabled === true) {
+          const port = Number.isInteger(args.port) ? args.port : publicRelay.port
+          if (!(port > 0 && port < 65536)) throw httpError(400, 'invalid port')
+          startPublicRelay(port)
+          await new Promise((r) => setTimeout(r, 120))
+        } else {
+          stopPublicRelay()
+          persistConfig()
+        }
+        sendJson(res, 200, publicRelayStatus())
         return
       }
       if (op === 'doc') {
@@ -1193,6 +1307,9 @@ export function apply(ctx) {
     try { mkdirSync(stateDir, { recursive: true }) } catch {}
     restore()
     restoreChannels()
+    if (publicRelay.enabled) {
+      try { startPublicRelay(publicRelay.port) } catch (err) { console.error('[rocky-gateway] public relay restore failed: ' + (err && err.message ? err.message : err)) }
+    }
     bindBridgeListener(ctx)
 
     const webServer = ctx.get('webServer')
@@ -1222,6 +1339,7 @@ export function apply(ctx) {
     ctx.effect(() => () => {
       try { ctlDisposer() } catch {}
       if (bizDisposer) { try { bizDisposer() } catch {} }
+      stopPublicRelay()
       pending.clear()
     })
   } catch (err) {

@@ -94,6 +94,35 @@ DSH 业务系统 HTTP API 网关对外接口的完整参考。对接开发请以
 { "ok": true, "adminToken": "my-new-admin-token" }
 ```
 
+### 2.5 对外监听（0.0.0.0 中继）
+
+DSH 自身拒绝绑定 wildcard 地址，插件用内建中继实现等效效果：在 `0.0.0.0:<port>` 监听，**只转发 `/api/dsh/*`**，其他路径返回 403。
+
+`GET /api/dsh/_gw/public`（admin token）：
+
+```json
+{
+  "enabled": true,
+  "port": 8787,
+  "addresses": ["http://192.168.1.20:8787/api/dsh"],
+  "hits": 12,
+  "lastHitAt": 1795050578619,
+  "scope": "only /api/dsh/*"
+}
+```
+
+`POST /api/dsh/_gw/public`（admin token）：
+
+```bash
+curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"port":8787}' http://127.0.0.1:37901/api/dsh/_gw/public
+```
+
+- 开关与端口持久化在 `gateway-config.json`，重启自动恢复
+- `addresses` 列出本机非回环 IPv4，直接给其他机器用
+- 只放行 `/api/dsh` 前缀，DSH 界面和其他 API 不对外
+- 明文 HTTP，token 会在网络上传输；跨网段请自行加 TLS 反代与 IP 白名单
+
 ---
 
 ## 3. 业务端点（默认关闭）

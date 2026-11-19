@@ -18,6 +18,7 @@
 | 群聊互通 | 通道消息作为用户发言发进群聊，群成员的回复按发送人记录，能区分谁说的 |
 | 管理界面 | 设置页「DSH API 网关 → 会话通道」：新建、复制、换 token、删除、下载说明 |
 | 内置文档 | 设置页可下载完整 Markdown 使用说明 |
+| 对外监听 | 一键在 `0.0.0.0:<port>` 开中继，**只转发 `/api/dsh/*`**，供其他机器接入 |
 | 双向同步 | 注入进会话的消息和会话产生的回复是同一条对话，不是旁路复制 |
 
 原有能力（任务提交、用户/工作区管理、记忆读写、模型列表）全部保留。
@@ -91,6 +92,7 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | POST | `/api/dsh/_gw/setToken` | 修改 admin token |
 | GET | `/api/dsh/_gw/doc` | 下载内置使用说明（Markdown） |
 | GET | `/api/dsh/_gw/config` | 查看配置文件路径与内容 |
+| GET/POST | `/api/dsh/_gw/public` | 查看/开关对外监听（`{enabled,port}`） |
 
 ### 业务端点（需启用）
 
@@ -142,6 +144,7 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 - 通道 token 只能访问自己那条通道的会话，泄露只影响一条，可随时「换 Token」
 - `GET /_gw/status` 明文返回 adminToken，别把它的响应透给前端
 - 业务端点默认关闭，不用时可 `toggle` 停掉
+- 对外监听是明文 HTTP，跨网段请加 TLS 反代和 IP 白名单；它只放行 `/api/dsh/*`，其余路径 403
 
 ## 协议
 
