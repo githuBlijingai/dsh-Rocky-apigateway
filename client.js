@@ -106,7 +106,7 @@ window.__ModuleLoader__.load({
 		}
 
 		// ---- 通道管理 ----
-		function ChannelManager() {
+		function ChannelManager({ relayBase }) {
 			const [channels, setChannels] = react.useState([]);
 			const [targets, setTargets] = react.useState({ bots: [], groups: [] });
 			const [error, setError] = react.useState(null);
@@ -163,7 +163,8 @@ window.__ModuleLoader__.load({
 			};
 
 			const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:37901";
-			const endpointOf = (c) => origin + "/api/dsh/ch/" + c.id + "/messages";
+			const apiBase = relayBase || (origin + "/api/dsh")
+			const endpointOf = (c) => apiBase + "/ch/" + c.id + "/messages"
 
 			const row = (children, mb) => react.createElement("div", { style: { marginBottom: (mb || 10) + "px" } }, children);
 			const label = (t) => react.createElement("div", { style: Object.assign({ marginBottom: "4px" }, S.muted) }, t);
@@ -242,6 +243,7 @@ window.__ModuleLoader__.load({
 
 			return react.createElement("div", null, [
 				row(react.createElement("div", { key: "h", style: { fontSize: "14px", fontWeight: 600 } }, "会话通道")),
+				relayBase ? row(react.createElement("div", { style: { fontSize: "12px", color: "#c9a227" } }, "以下地址已切换为对外地址：" + relayBase)) : null,
 				row(react.createElement("div", { style: Object.assign({ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }) }, [
 					react.createElement("select", {
 						key: "type", value: formType,
@@ -434,7 +436,7 @@ window.__ModuleLoader__.load({
 				row(react.createElement("div", { style: Object.assign({ lineHeight: "1.6" }, S.muted) },
 					"控制端点: " + origin + "/api/dsh/_gw · 业务端点: " + origin + "/api/dsh；启用后可用 /task、/channels、/ch/<通道>/messages 等。")),
 				react.createElement("hr", { style: { border: "none", borderTop: "1px solid rgba(128,128,128,0.2)", margin: "16px 0" } }),
-				react.createElement(ChannelManager),
+				react.createElement(ChannelManager, { relayBase: pub && pub.enabled && pub.addresses && pub.addresses.length ? pub.addresses[0] : null }),
 			]);
 		}
 

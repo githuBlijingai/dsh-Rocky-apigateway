@@ -544,7 +544,9 @@ function startPublicRelay(port) {
     }
     publicRelay.hits += 1
     publicRelay.lastHitAt = Date.now()
+    const originalHost = req.headers.host || ''
     const headers = { ...req.headers, host: target.host + ':' + target.port }
+    if (originalHost) { headers['x-forwarded-host'] = originalHost; if (!headers['x-forwarded-proto']) headers['x-forwarded-proto'] = 'http' }
     if (!headers['x-forwarded-for'] && req.socket && req.socket.remoteAddress) headers['x-forwarded-for'] = req.socket.remoteAddress
     const upstream = httpProxyRequest({ host: target.host, port: target.port, method: req.method, path, headers }, (up) => {
       res.writeHead(up.statusCode || 502, up.headers)
@@ -700,14 +702,26 @@ function channelsFile() { return stateFile('channels.json') }
 function persistChannels() {
   try {
     const arr = [...channels.values()].map((c) => ({ id: c.id, name: c.name, type: c.type, targetId: c.targetId, targetName: c.targetName, token: c.token, createdAt: c.createdAt }))
-    writeFileSync(channelsFile(), JSON.stringify(arr, null, 2), 'utf8')
+    // 覆盖前留一份上一次的副本，误删/写空时可回滚。
+    const file = channelsFile()
+    try {
+      if (existsSync(file)) writeFileSync(file + '.bak', readFileSync(file))
+    } catch {}
+    writeFileSync(file, JSON.stringify(arr, null, 2), 'utf8')
   } catch (err) {
     console.error('[rocky-gateway] persist channels failed: ' + (err && err.message ? err.message : err))
   }
 }
 
 function restoreChannels() {
-  const raw = readJsonPath(channelsFile())
+  let raw = readJsonPath(channelsFile())
+  if (!Array.isArray(raw) || raw.length === 0) {
+    const backup = readJsonPath(channelsFile() + '.bak')
+    if (Array.isArray(backup) && backup.length > 0) {
+      console.warn('[rocky-gateway] channels.json empty or invalid, restored from .bak (' + backup.length + ' channels)')
+      raw = backup
+    }
+  }
   if (!Array.isArray(raw)) return
   for (const c of raw) {
     if (!c || typeof c.id !== 'string' || typeof c.token !== 'string') continue
@@ -780,6 +794,8 @@ function deleteChannel(id) {
   if (!channels.has(id)) throw httpError(404, 'channel not found')
   channels.delete(id)
   persistChannels()
+  // 用户主动删除后把备份也对齐到当前状态，避免重启时被 .bak 复活。
+  try { writeFileSync(channelsFile() + '.bak', readFileSync(channelsFile())) } catch {}
   return { deleted: true, id }
 }
 
@@ -1091,7 +1107,7 @@ function buildHandler(ctx) {
       const segments = rest.split('/').filter(Boolean)
       if (segments.length === 0) { sendJson(res, 200, { name: 'rocky-gateway', version: '1.0.0', enabled: true }); return }
       let payload
-      const origin = (req.headers['x-forwarded-proto'] || 'http') + '://' + (req.headers.host || '127.0.0.1')
+      const origin = (req.headers['x-forwarded-proto'] || 'http') + '://' + (req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1')
       if (segments[0] === 'targets') {
         requireAnyUser(req)
         if (req.method !== 'GET' || segments.length !== 1) throw httpError(404, 'targets endpoint not found')
