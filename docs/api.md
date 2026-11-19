@@ -122,6 +122,8 @@ curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
 - `addresses` 列出本机非回环 IPv4，直接给其他机器用
 - 只放行 `/api/dsh` 前缀，DSH 界面和其他 API 不对外
 - 明文 HTTP，token 会在网络上传输；跨网段请自行加 TLS 反代与 IP 白名单
+- **地址自动切换**：中继会透传 `x-forwarded-host`，所以通过对外端口调用 `GET /channels`、`GET /ch/<id>` 时，返回的 `endpoint` 是对外地址；本机调用仍是本机地址。外部前端直接取 `endpoint` 即可
+- 通道定义写在 `channels.json`，每次覆盖前保留 `.bak`；文件为空或损坏时启动会自动从备份回滚
 
 ---
 
