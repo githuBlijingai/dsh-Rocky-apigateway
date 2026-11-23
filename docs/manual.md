@@ -1,6 +1,6 @@
 # Rocky Gateway — Operations Manual
 
-Version 1.0.4 · A DSH plugin that exposes Bots, group chats, channels and an MCP server over HTTP.
+Version 1.0.5 · A DSH plugin that exposes Bots, group chats, channels and an MCP server over HTTP.
 
 > This is the single manual for the plugin. It replaces the two earlier Chinese handbooks
 > (usage manual and external-integration guide), which covered the same ground.
@@ -238,6 +238,8 @@ required per request; treat them as bearer secrets.
 
 ## 10. Changelog
 
+- **1.0.5** — In-UI usage guide rewritten into five sections (credentials, channels, MCP, relay,
+  limits/troubleshooting); the help panel now matches the 1.0.2+ security model.
 - **1.0.4** — Settings page redesigned: card layout, status pills, stat tiles, grouped sections,
   unified form controls and injected stylesheet (no build step).
 - **1.0.3** — Allow-lists and admin token are editable in the settings UI:

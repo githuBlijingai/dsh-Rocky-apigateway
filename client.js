@@ -256,7 +256,7 @@ window.__ModuleLoader__.load({
 		}
 
 		// ---- 通道管理 ----
-		function ChannelManager({ relayBase }) {
+		function ChannelManager({ relayBase, tokenFile: tokenFileProp, mcpToken: mcpTokenProp }) {
 			const [channels, setChannels] = react.useState([]);
 			const [targets, setTargets] = react.useState({ bots: [], groups: [] });
 			const [error, setError] = react.useState(null);
@@ -300,41 +300,87 @@ window.__ModuleLoader__.load({
 			const apiBase = relayBase || (origin + "/api/dsh");
 			const endpointOf = (c) => apiBase + "/ch/" + c.id + "/messages";
 
-			const helpText = [
-				"【三类凭证，别混用】磐石网关 Rocky Gateway",
-				"",
-				"1) 管理 Token（admin token）",
-				"   管的是「网关」本身：启停服务、管用户和工作区、建删通道、换通道 Token、",
-				"   下载说明、查看配置。它不对应任何会话，所以不能用它去「和 Chief 聊天」。",
-				"   想和 Chief 对话：先给 Chief 建一条 Bot 通道，再用通道 URL + 通道 Token。",
-				"",
-				"2) 用户 apiKey",
-				"   业务系统身份：提交任务、读写记忆、列模型、看会话总览和通道列表（token 已遮蔽）。",
-				"   不能建、删通道，也不能换 token。",
-				"",
-				"3) 通道 Token（chk-…）",
-				"   只属于一条通道，只能收发这条通道的消息，不能管理别的通道。",
-				"   泄露影响面最小，随时可以点「换 Token」作废旧值。",
-				"",
-				"【发一条消息（POST）】",
-				"curl -X POST '" + origin + "/api/dsh/ch/<通道id>/messages' \\",
-				"  -H 'x-api-key: <通道token>' -H 'Content-Type: application/json' \\",
-				"  -d '{\"text\":\"你好\"}'",
-				"",
-				"【读取消息（GET），since 是毫秒时间戳】",
-				"curl -G '" + origin + "/api/dsh/ch/<通道id>/messages' \\",
-				"  -H 'x-api-key: <通道token>' --data-urlencode 'since=0'",
-				"",
-				"【读取历史（GET），limit 默认 100，最大 500】",
-				"curl -G '" + origin + "/api/dsh/ch/<通道id>/history' \\",
-				"  -H 'x-api-key: <通道token>' --data-urlencode 'limit=50'",
-				"",
-				"【说明】",
-				"· Bot 通道：消息直接注入该 Bot 的对话，Bot 的回复会出现在 messages 里",
-				"· 群聊通道：消息作为用户发言发到群里，成员回复按发送人记录（who 字段）",
-				"· 每个通道独立 token，泄露只影响这一条通道，可随时换 Token",
-				"· 停用业务端点后所有通道一起失效",
-			].join("\n");
+			const tokenFile = tokenFileProp || "$DSH_HOME/.dsh-api/gateway-config.json";
+			const mcpToken = mcpTokenProp || "mcp-…";
+			const helpSections = [
+				{
+					title: "四类凭证，各管一段",
+					rows: [
+						"管理 Token（dsh-admin-…）",
+						"  只管网关本身：启停服务、用户/工作区、建删通道、换通道或 MCP Token、",
+						"  改白名单、开关对外监听、下载手册。接口不再下发，从 " + tokenFile + " 读取（0600）。",
+						"  它不对应任何会话，不能用它跟 Chief 聊天。",
+						"",
+						"用户 apiKey（dsh-…）",
+						"  业务身份：提交/查询/取消自己的任务、读写记忆、列模型、看 Bot 与通道列表。",
+						"  列表里的通道 token 是遮蔽的（tokenMasked），不能建删通道。",
+						"",
+						"通道 Token（chk-…）",
+						"  只属于一条通道：收发该通道消息、读该通道历史；换 Token 立即作废旧值。",
+						"",
+						"MCP Token（mcp-…）",
+						"  给其他 agent 用，等同管理员权限；泄露就点上面的「换 Token」。",
+					],
+				},
+				{
+					title: "通道：收发与历史",
+					rows: [
+						"# 发一条消息（Bot 通道注入真实对话，群聊通道作为用户发言）",
+						"curl -X POST '" + origin + "/api/dsh/ch/<通道id>/messages' \\",
+						"  -H 'x-api-key: <通道token>' -H 'Content-Type: application/json' \\",
+						"  -d '{\"text\":\"你好\"}'",
+						"",
+						"# 读取新消息，since 为毫秒时间戳",
+						"curl -G '" + origin + "/api/dsh/ch/<通道id>/messages' \\",
+						"  -H 'x-api-key: <通道token>' --data-urlencode 'since=0'",
+						"",
+						"# 读取完整历史，limit 默认 100，最大 500",
+						"curl -G '" + origin + "/api/dsh/ch/<通道id>/history' \\",
+						"  -H 'x-api-key: <通道token>' --data-urlencode 'limit=50'",
+						"",
+						"群聊回复按发送人记录在 who 字段；停用业务端点后所有通道一起失效。",
+					],
+				},
+				{
+					title: "MCP：给其他 agent 的统一入口",
+					rows: [
+						"地址：http://<本机或对外地址>/api/dsh/mcp   鉴权：请求头 x-api-key: " + mcpToken,
+						"凭证只能走请求头，URL 里带 token 会被拒（401）。",
+						"",
+						"传输（同一个地址都支持）：",
+						"  · POST 普通 JSON —— 客户端配置 type: \"http\"",
+						"  · POST + Accept: text/event-stream —— 流式回包",
+						"  · GET + Accept: text/event-stream —— 旧版 HTTP+SSE，先收 endpoint 事件",
+						"",
+						"客户端配置：",
+						'{"mcpServers":{"rocky-gateway":{"type":"http","url":"' + origin + '/api/dsh/mcp","headers":{"x-api-key":"' + mcpToken + '"}}}}',
+						"",
+						"12 个工具：list_chats、list_channels、channel_info、send_message、read_messages、",
+						"read_history、create_channel、create_bot、create_group、notify_bot、bot_replies、history_by_session。",
+						"轮换 MCP Token 会关闭所有 SSE 流并让旧 sessionId 立即失效。",
+					],
+				},
+				{
+					title: "对外监听",
+					rows: [
+						"默认关闭，重启后不会自动恢复，需要每次手动开启。",
+						"只转发「安全与白名单」里列出的路径，其余一律 403；/_gw 管理接口永远不对外。",
+						"地址会自动切换：开了对外监听后，通道 URL 与 MCP 地址都会显示为对外地址。",
+						"明文 HTTP 会带着 token 走网络，跨网段务必在前面加 TLS 反代（nginx / Caddy / 隧道）。",
+					],
+				},
+				{
+					title: "限制与常见错误",
+					rows: [
+						"· 请求体上限 1 MiB，超了返回 413",
+						"· 工作区路径必须落在 workspaceRoot 内，越界返回 400",
+						"· CORS 只回显同源或白名单里的 Origin",
+						"· 401 → 管理 Token 没填或不对，去 " + tokenFile + " 取",
+						"· 改了插件源码不生效 → 运行的是安装副本，要重装 + 同步 dist/rocky-gateway + 重启",
+						"· 日志出现 duplicate route → 旧实例路由没卸载，关闭再开启插件，仍不行就重启",
+					],
+				},
+			];
 
 			const cards = channels.map((c) => h("div", { key: c.id, className: "rg-ch" }, [
 				h("div", { className: "rg-ch-h", key: "h" }, [
@@ -382,7 +428,10 @@ window.__ModuleLoader__.load({
 				channels.length === 0
 					? h("div", { className: "rg-empty", key: "empty" }, "还没有通道。选一个 Bot 或群聊，点「新建通道」。")
 					: h("div", { className: "rg-list", key: "list" }, cards),
-				help ? h(Pre, { key: "help", text: helpText }) : null,
+				help ? h("div", { key: "help", className: "rg-list" }, helpSections.map((sec, i) => h("div", { key: "hs" + i, className: "rg-ch" }, [
+					h("div", { className: "rg-ch-name", key: "t", style: { fontSize: "12.5px" } }, sec.title),
+					h(Pre, { key: "b", text: sec.rows.join("\n") }),
+				]))) : null,
 			]);
 		}
 
@@ -681,7 +730,12 @@ window.__ModuleLoader__.load({
 				]),
 
 				h("hr", { className: "rg-divider", key: "hr" }),
-				h(ChannelManager, { key: "channels", relayBase: publicBase }),
+				h(ChannelManager, {
+					key: "channels",
+					relayBase: publicBase,
+					tokenFile: status && status.tokenFile,
+					mcpToken: mcpInfo && mcpInfo.token,
+				}),
 			]);
 		}
 
