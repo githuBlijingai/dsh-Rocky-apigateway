@@ -1006,7 +1006,22 @@ function startMcp(ctx) {
   if (!webServer) throw httpError(503, 'webServer unavailable')
   if (!mcp.token) mcp.token = 'mcp-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 10)
   disposeStaleMcpRoutes()
-  mcp.server = webServer.register({ kind: 'prefix', path: MCP_PATH, handler: (req, res) => mcpHandler(ctx, req, res) })
+  // 用「精确路径」注册：DSH 的路由匹配是 exact 优先、再按最长前缀，
+  // 而重复的 (kind,path) 会直接抛错。若旧实例还占着 /api/dsh/mcp 的前缀路由，
+  // exact 注册既能成功又能盖住它，省掉一次整进程重启。
+  const handler = (req, res) => mcpHandler(ctx, req, res)
+  let disposer
+  try {
+    disposer = webServer.register({ kind: 'exact', path: MCP_PATH, handler })
+  } catch (exactErr) {
+    try {
+      disposer = webServer.register({ kind: 'prefix', path: MCP_PATH, handler })
+    } catch (prefixErr) {
+      console.error('[rocky-gateway] mcp route register failed: exact=' + (exactErr && exactErr.message) + '; prefix=' + (prefixErr && prefixErr.message))
+      throw prefixErr
+    }
+  }
+  mcp.server = disposer
   mcpDisposerSet().add(mcp.server)
   ctx.__rockyMcpDisposer = mcp.server
   mcp.enabled = true
