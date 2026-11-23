@@ -4,7 +4,7 @@
 > 附带管理界面与内置文档。
 >
 > - 系统级安装：`dsh plugin --profile ds-bot add "file:/home/lijinghai/DS Bot/rocky-gateway"`
-> - 版本：1.0.0
+> - 版本：1.0.1
 > - 详细中文手册见 `docs/磐石网关使用手册.md`（也可在设置页点「下载使用说明」）
 
 ---
@@ -19,7 +19,7 @@
 | 管理界面 | 设置页「DSH API 网关 → 会话通道」：新建、复制、换 token、删除、下载说明 |
 | 内置文档 | 设置页可下载完整 Markdown 使用说明 |
 | 对外监听 | 一键在 `0.0.0.0:<port>` 开中继，**只转发 `/api/dsh/*`**；开启后界面 URL 与 API 返回的 endpoint 自动切换为对外地址 |
-| MCP 服务 | 一键开启 MCP（HTTP JSON-RPC），其他 agent 用 12 个工具直接操作 Bot、群聊、通道与历史 |
+| MCP 服务 | 一键开启 MCP（HTTP JSON-RPC + SSE），其他 agent 用 12 个工具直接操作 Bot、群聊、通道与历史 |
 | 双向同步 | 注入进会话的消息和会话产生的回复是同一条对话，不是旁路复制 |
 
 原有能力（任务提交、用户/工作区管理、记忆读写、模型列表）全部保留。
@@ -95,7 +95,8 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | GET | `/api/dsh/_gw/config` | 查看配置文件路径与内容 |
 | GET/POST | `/api/dsh/_gw/public` | 查看/开关对外监听（`{enabled,port}`） |
 | GET/POST | `/api/dsh/_gw/mcp` | 查看/开关 MCP 服务（`{enabled,rotate}`） |
-| POST | `/api/dsh/mcp` | MCP JSON-RPC 端点（MCP token 或 admin token） |
+| POST | `/api/dsh/mcp` | MCP JSON-RPC 端点（回 JSON；带 `Accept: text/event-stream` 回 SSE） |
+| GET | `/api/dsh/mcp` | MCP 事件流（旧版 HTTP+SSE 在此拿 `endpoint` 事件） |
 
 ### 业务端点（需启用）
 

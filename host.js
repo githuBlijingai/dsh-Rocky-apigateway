@@ -10,6 +10,16 @@ import { createServer, request as httpProxyRequest } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { Buffer } from 'node:buffer'
 
+// 版本号从 package.json 读，改名/升版本只改一处
+const PLUGIN_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+    return pkg.version || '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
+
 // 诊断标记目录：优先 $DSH_HOME，其次 ~/.dsh（发布版不硬编码本机路径）
 const DIAG_DIR = process.env.DSH_HOME || join(process.env.HOME || process.env.USERPROFILE || '.', '.dsh')
 function diagFile(name) { return join(DIAG_DIR, name) }
@@ -42,7 +52,17 @@ const pending = new Map()
 const publicRelay = { enabled: false, port: 8787, server: null, hits: 0, lastHitAt: 0, startedAt: 0 }
 
 // ---------- MCP 服务（HTTP JSON-RPC，给其他 agent 连接） ----------
-const mcp = { enabled: false, token: '', server: null, requests: 0, lastAt: 0 }
+const mcp = {
+  enabled: false,
+  token: '',
+  server: null,
+  requests: 0,
+  lastAt: 0,
+  streams: new Set(),      // 正在推送的 SSE 流（POST 与 GET）
+  sessions: new Map(),     // 会话 id -> { key, createdAt, lastAt }，旧版 HTTP+SSE 客户端用
+  sseRequests: 0,          // 用 SSE 回包的请求数
+  lastSseAt: 0,
+}
 
 // ---------- Bot 会话桥（双向通信） ----------
 const bridgeReplies = new Map()   // sessionId -> [{id, ts, text, replyTo}]
@@ -675,12 +695,45 @@ function mcpTools() {
   ]
 }
 
+const MCP_SSE_KEEPALIVE_MS = 25000
+const MCP_SESSION_TTL_MS = 24 * 60 * 60 * 1000
+
+function mcpAcceptSse(req) {
+  return /text\/event-stream/i.test(String((req && req.headers && req.headers.accept) || ''))
+}
+
+function mcpNewSessionId() {
+  return 'sess-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+}
+
+function mcpRegisterSession(key) {
+  const now = Date.now()
+  for (const [k, v] of mcp.sessions) if (now - v.lastAt > MCP_SESSION_TTL_MS) mcp.sessions.delete(k)
+  const sid = mcpNewSessionId()
+  mcp.sessions.set(sid, { key: key || '', createdAt: now, lastAt: now })
+  return sid
+}
+
+// 返回本次请求实际用于认证的凭证标识，供建立会话用
 function mcpAuth(req, url) {
-  const key = authKey(req) || (url && url.searchParams ? url.searchParams.get('token') : null)
-  if (!key) throw httpError(401, 'MCP token required (header x-api-key or Authorization: Bearer)')
-  if (mcp.token && key === mcp.token) return
-  if (key === adminToken) return
-  throw httpError(401, 'invalid MCP token')
+  const q = url && url.searchParams
+  const key = authKey(req) || (q ? (q.get('token') || q.get('apiKey')) : null)
+  if (key) {
+    if (mcp.token && key === mcp.token) return key
+    if (key === adminToken) return key
+    throw httpError(401, 'invalid MCP token')
+  }
+  // 旧版 HTTP+SSE 客户端只在 GET 上带凭证：用服务端下发的 sessionId 续认证
+  const sid = q ? q.get('sessionId') : null
+  const sess = sid ? mcp.sessions.get(sid) : null
+  if (sess) {
+    if (Date.now() - sess.lastAt <= MCP_SESSION_TTL_MS) {
+      sess.lastAt = Date.now()
+      return sess.key || 'session:' + sid
+    }
+    mcp.sessions.delete(sid)
+  }
+  throw httpError(401, 'MCP token required (header x-api-key or Authorization: Bearer)')
 }
 
 async function mcpToolCall(ctx, name, args, origin) {
@@ -729,36 +782,117 @@ async function mcpToolCall(ctx, name, args, origin) {
   }
 }
 
-function mcpRespond(res, payload, status) {
+const MCP_CORS_HEADERS = 'Content-Type, x-api-key, Authorization, Mcp-Session-Id, MCP-Protocol-Version'
+
+function mcpRespond(res, payload, status, extraHeaders) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
   res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, Authorization, Mcp-Session-Id')
+  res.setHeader('Access-Control-Allow-Headers', MCP_CORS_HEADERS)
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id')
+  if (extraHeaders) for (const k of Object.keys(extraHeaders)) res.setHeader(k, extraHeaders[k])
   res.writeHead(status || 200)
   res.end(JSON.stringify(payload))
+}
+
+// ---------- SSE：一条流式的 MCP 传输 ----------
+function mcpSseStart(res, extraHeaders) {
+  const headers = Object.assign({
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': 'Mcp-Session-Id',
+  }, extraHeaders || {})
+  res.writeHead(200, headers)
+  if (typeof res.flushHeaders === 'function') { try { res.flushHeaders() } catch {} }
+}
+
+function mcpSseEvent(res, event, data) {
+  try {
+    const lines = String(data).split('\n').map((line) => 'data: ' + line).join('\n')
+    res.write('event: ' + event + '\n' + lines + '\n\n')
+    return true
+  } catch { return false }
+}
+
+function mcpSseComment(res, text) {
+  try { res.write(': ' + text + '\n\n'); return true } catch { return false }
+}
+
+function mcpSseClose(stream) {
+  if (!stream || stream.closed) return
+  stream.closed = true
+  if (stream.timer) clearInterval(stream.timer)
+  mcp.streams.delete(stream)
+  try { stream.res.end() } catch {}
+}
+
+function mcpOpenSseStream(req, res) {
+  const stream = { res, req, closed: false, timer: null, openedAt: Date.now() }
+  stream.timer = setInterval(() => {
+    if (!mcpSseComment(res, 'keepalive')) mcpSseClose(stream)
+  }, MCP_SSE_KEEPALIVE_MS)
+  if (typeof stream.timer.unref === 'function') stream.timer.unref()
+  mcp.streams.add(stream)
+  req.on('close', () => mcpSseClose(stream))
+  res.on('close', () => mcpSseClose(stream))
+  return stream
 }
 
 async function mcpHandler(ctx, req, res) {
   const url = new URL(req.url || '/', 'http://localhost')
   res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, Authorization, Mcp-Session-Id, MCP-Protocol-Version')
+  res.setHeader('Access-Control-Allow-Methods', 'POST, GET, DELETE, OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', MCP_CORS_HEADERS)
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id')
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return }
+  let key
   try {
-    mcpAuth(req, url)
+    key = mcpAuth(req, url)
   } catch (err) {
     mcpRespond(res, { error: err.message }, err.statusCode || 401)
     return
   }
   mcp.requests += 1
   mcp.lastAt = Date.now()
+
+  // GET：服务端到客户端的事件流。旧版 HTTP+SSE 客户端先在这里拿到 endpoint，
+  // 新版 Streamable HTTP 客户端把它当通知流，只收心跳注释即可。
   if (req.method === 'GET') {
-    // Streamable HTTP 的事件流这里不提供，明确告诉客户端用 POST。
-    mcpRespond(res, { error: 'this MCP endpoint accepts POST JSON-RPC only' }, 405)
+    if (!mcpAcceptSse(req)) {
+      mcpRespond(res, { error: 'this MCP endpoint streams over SSE; retry with Accept: text/event-stream' }, 405)
+      return
+    }
+    const asked = url.searchParams.get('sessionId')
+    const sid = asked && mcp.sessions.has(asked) ? asked : mcpRegisterSession(key)
+    const sess = mcp.sessions.get(sid)
+    if (sess) sess.lastAt = Date.now()
+    const legacy = !req.headers['mcp-protocol-version'] && !req.headers['mcp-session-id']
+    mcpSseStart(res, { 'Mcp-Session-Id': sid })
+    if (legacy) mcpSseEvent(res, 'endpoint', MCP_PATH + '?sessionId=' + encodeURIComponent(sid))
+    else mcpSseComment(res, 'rocky-gateway mcp stream open')
+    mcpOpenSseStream(req, res)
     return
   }
+
+  // DELETE：客户端主动结束会话
+  if (req.method === 'DELETE') {
+    const sid = req.headers['mcp-session-id'] || url.searchParams.get('sessionId')
+    if (sid) mcp.sessions.delete(sid)
+    res.writeHead(200); res.end()
+    return
+  }
+
   if (req.method !== 'POST') { mcpRespond(res, { error: 'method not allowed' }, 405); return }
   let body
   try { body = await readJson(req) } catch (err) { mcpRespond(res, { error: 'invalid JSON' }, 400); return }
+
+  const wantsSse = mcpAcceptSse(req)
+  let sid = req.headers['mcp-session-id'] || url.searchParams.get('sessionId') || null
+  if (sid && !mcp.sessions.has(sid)) mcp.sessions.set(sid, { key, createdAt: Date.now(), lastAt: Date.now() })
+  if (sid && mcp.sessions.has(sid)) mcp.sessions.get(sid).lastAt = Date.now()
+
   const requests = Array.isArray(body) ? body : [body]
   const responses = []
   for (const rpc of requests) {
@@ -770,12 +904,13 @@ async function mcpHandler(ctx, req, res) {
       }
       const params = rpc.params || {}
       if (rpc.method === 'initialize') {
+        if (!sid) sid = mcpRegisterSession(key)
         responses.push({
           jsonrpc: '2.0', id,
           result: {
             protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: 'rocky-gateway', version: '1.0.0' },
+            serverInfo: { name: 'rocky-gateway', version: PLUGIN_VERSION },
             instructions: '磐石网关：操作 DSH 上的 Bot 会话、群聊、通道与历史。先用 list_chats 看有哪些目标，再用 send_message / read_messages 或 read_history。',
           },
         })
@@ -803,8 +938,25 @@ async function mcpHandler(ctx, req, res) {
       if (id !== undefined) responses.push({ jsonrpc: '2.0', id, error: { code: -32603, message: err && err.message ? err.message : String(err) } })
     }
   }
-  if (responses.length === 0) { res.writeHead(202); res.end(); return }
-  mcpRespond(res, Array.isArray(body) ? responses : responses[0])
+
+  const extra = sid ? { 'Mcp-Session-Id': sid } : null
+  if (responses.length === 0) {
+    if (extra) res.writeHead(202, extra); else res.writeHead(202)
+    res.end()
+    return
+  }
+  const payload = Array.isArray(body) ? responses : responses[0]
+  // 客户端明确要事件流，就按 SSE 回一条 message 事件再收尾；
+  // 没带 Accept 的按普通 JSON 回包，两种都符合 MCP 规范。
+  if (wantsSse) {
+    mcp.sseRequests += 1
+    mcp.lastSseAt = Date.now()
+    mcpSseStart(res, extra)
+    mcpSseEvent(res, 'message', JSON.stringify(payload))
+    try { res.end() } catch {}
+    return
+  }
+  mcpRespond(res, payload, 200, extra)
 }
 
 function mcpPublicStatus(origin) {
@@ -816,6 +968,14 @@ function mcpPublicStatus(origin) {
     requests: mcp.requests,
     lastAt: mcp.lastAt || null,
     tools: mcpTools().map((t) => t.name),
+    transports: {
+      json: true,
+      sse: true,
+      streamable: true,
+      legacySse: true,
+      note: 'POST 带 Accept: text/event-stream 回 SSE；GET 开事件流，旧版客户端收到 endpoint 事件',
+    },
+    sse: { requests: mcp.sseRequests, lastAt: mcp.lastSseAt || null, streams: mcp.streams.size, sessions: mcp.sessions.size },
   }
 }
 
@@ -838,6 +998,10 @@ function stopMcp() {
     lastCtx.__rockyMcpDisposer = undefined
   }
   if (mcp.server) { try { mcp.server() } catch {} mcp.server = null }
+  // 收掉所有在推的 SSE 流，否则热重载后旧流会悬空
+  for (const stream of Array.from(mcp.streams)) mcpSseClose(stream)
+  mcp.streams.clear()
+  mcp.sessions.clear()
   mcp.enabled = false
 }
 
@@ -1348,7 +1512,7 @@ function buildHandler(ctx) {
       const { pathname, params } = parsePath(req.url || '/')
       const rest = pathname.startsWith(BIZ_PREFIX) ? pathname.slice(BIZ_PREFIX.length) : pathname
       const segments = rest.split('/').filter(Boolean)
-      if (segments.length === 0) { sendJson(res, 200, { name: 'rocky-gateway', version: '1.0.0', enabled: true }); return }
+      if (segments.length === 0) { sendJson(res, 200, { name: 'rocky-gateway', version: PLUGIN_VERSION, enabled: true }); return }
       let payload
       const origin = (req.headers['x-forwarded-proto'] || 'http') + '://' + (req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1')
       if (segments[0] === 'targets') {
@@ -1477,7 +1641,7 @@ function buildControlHandler(ctx) {
       const rest = pathname.startsWith(CTL_PREFIX) ? pathname.slice(CTL_PREFIX.length) : pathname
       const segments = rest.split('/').filter(Boolean)
       if (segments.length === 0) {
-        sendJson(res, 200, { name: 'rocky-gateway', version: '1.0.0', enabled: bizEnabled })
+        sendJson(res, 200, { name: 'rocky-gateway', version: PLUGIN_VERSION, enabled: bizEnabled })
         return
       }
       const op = segments[0]

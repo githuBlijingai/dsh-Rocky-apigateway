@@ -816,17 +816,42 @@ curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
 - 开关状态与 token 持久化在 `gateway-config.json`，重启自动恢复
 - 开启对外监听时，MCP 也走对外地址：`http://<IP>:8787/api/dsh/mcp`
 
-### 10.2 协议
+### 10.2 协议与传输
 
 - JSON-RPC 2.0，**POST** 到 `/api/dsh/mcp`
-- 支持：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`
-- 不支持 SSE 流（GET 返回 405），响应是普通 JSON
+- 支持：`initialize`（回 `Mcp-Session-Id`）、`notifications/initialized`、`notifications/cancelled`、`ping`、`tools/list`、`tools/call`
 - 鉴权：请求头 `x-api-key: <MCP token>` 或 `Authorization: Bearer <MCP token>`；admin token 也可
+
+传输有三种，同一个端点全兼容：
+
+| 客户端类型 | 做法 | 回包 |
+|---|---|---|
+| 只发 POST 的简单客户端 | 直接 POST，不带 `Accept` | 普通 `application/json` |
+| 新版 Streamable HTTP | POST 带 `Accept: text/event-stream` | SSE，一条 `event: message` 后收尾 |
+| 旧版 HTTP+SSE（2024-11-05） | 先 GET 拿 `event: endpoint`，再往该地址 POST | GET 常驻事件流 + POST 普通回包 |
+
+- GET 必须带 `Accept: text/event-stream`，否则 405
+- GET 事件流：旧版客户端收到 `event: endpoint`（数据形如 `/api/dsh/mcp?sessionId=sess-…`）；新版客户端只收到 `: keepalive` 注释心跳，每 25 秒一次
+- 会话 id 在响应的 `Mcp-Session-Id` 头里下发；旧客户端只在 GET 上带凭证时，POST 可用 `?sessionId=` 续认证（24 小时有效，`DELETE` 可主动结束）
+- 关闭 MCP 或插件热重载时，所有在推的 SSE 流会被主动收掉
 
 ```bash
 curl -X POST 'http://127.0.0.1:37901/api/dsh/mcp' \
   -H 'x-api-key: <MCP token>' -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_chats","arguments":{}}}'
+```
+
+```bash
+# 要事件流回包：加一行 Accept
+curl -N -X POST 'http://127.0.0.1:37901/api/dsh/mcp' \
+  -H 'x-api-key: <MCP token>' -H 'Accept: text/event-stream' -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+# 旧版 HTTP+SSE：先开流，拿到 endpoint 再 POST
+curl -N 'http://127.0.0.1:37901/api/dsh/mcp' \
+  -H 'x-api-key: <MCP token>' -H 'Accept: text/event-stream'
+# event: endpoint
+# data: /api/dsh/mcp?sessionId=sess-…
 ```
 
 ### 10.3 工具清单
@@ -861,4 +886,20 @@ curl -X POST 'http://127.0.0.1:37901/api/dsh/mcp' \
 ```
 
 不同客户端的字段名可能是 `transport: "http"` / `streamable-http`，按客户端文档调整即可。
+
+要求旧版 HTTP+SSE 的客户端（把传输写成 `sse`）也能直接用同一个地址：
+
+```json
+{
+  "mcpServers": {
+    "rocky-gateway": {
+      "type": "sse",
+      "url": "http://127.0.0.1:37901/api/dsh/mcp",
+      "headers": { "x-api-key": "mcp-…" }
+    }
+  }
+}
+```
+
+两者的区别：`http` / `streamable-http` 走 POST，服务端按 `Accept` 决定回 JSON 还是 SSE；`sse` 先 GET 建立事件流，从 `endpoint` 事件拿 POST 地址。
 
