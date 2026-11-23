@@ -284,6 +284,11 @@ window.__ModuleLoader__.load({
 			const [pubPort, setPubPort] = react.useState(8787);
 			const [mcpInfo, setMcpInfo] = react.useState(null);
 			const [mcpCopied, setMcpCopied] = react.useState("");
+			const [sec, setSec] = react.useState(null);
+			const [corsText, setCorsText] = react.useState("");
+			const [allowText, setAllowText] = react.useState("");
+			const [newTokenView, setNewTokenView] = react.useState("");
+			const [secSaved, setSecSaved] = react.useState(false);
 
 			react.useEffect(() => {
 				if (cachedToken) setToken(cachedToken);
@@ -303,6 +308,15 @@ window.__ModuleLoader__.load({
 					if (status.public.port) setPubPort((prev) => prev || status.public.port);
 				}
 			}, [status && status.public]);
+
+			const loadSecurity = react.useCallback(() => {
+				ctl("/security").then((s) => {
+					setSec(s);
+					setCorsText((s.corsOrigins || []).join("\n"));
+					setAllowText((s.relayAllow || []).join("\n"));
+				}).catch(() => {});
+			}, []);
+			react.useEffect(() => { loadSecurity() }, [loadSecurity]);
 
 			const loadMcp = react.useCallback(() => {
 				ctl("/mcp").then(setMcpInfo).catch(() => {});
@@ -339,6 +353,44 @@ window.__ModuleLoader__.load({
 
 			const enabled = !!(status && status.enabled);
 
+			const splitLines = (text) => text.split("\n").map((x) => x.trim()).filter(Boolean);
+			const saveSecurity = async () => {
+				setError(null);
+				try {
+					const r = await ctl("/security", "POST", {
+						corsOrigins: splitLines(corsText),
+						relayAllow: splitLines(allowText),
+					});
+					setSec(r);
+					setCorsText((r.corsOrigins || []).join("\n"));
+					setAllowText((r.relayAllow || []).join("\n"));
+					setSecSaved(true); setTimeout(() => setSecSaved(false), 2000);
+					refresh();
+				} catch (e) { setError("白名单: " + e.message); }
+			};
+			const resetAllow = async () => {
+				setError(null);
+				try {
+					const r = await ctl("/security", "POST", { relayAllow: (sec && sec.defaultRelayAllow) || [] });
+					setAllowText((r.relayAllow || []).join("\n"));
+					setSec(r);
+				} catch (e) { setError("白名单: " + e.message); }
+			};
+			const generateToken = async () => {
+				setError(null);
+				try {
+					const bytes = new Uint8Array(24);
+					window.crypto.getRandomValues(bytes);
+					let bin = "";
+					for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+					const fresh = "dsh-admin-" + window.btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+					await ctl("/setToken", "POST", { token: fresh });
+					setCachedToken(fresh);
+					setToken(fresh);
+					setNewTokenView(fresh);
+					refresh();
+				} catch (e) { setError("换 Token: " + e.message); }
+			};
 			const saveToken = async () => {
 				setError(null);
 				setCachedToken(token.trim());
@@ -427,6 +479,47 @@ window.__ModuleLoader__.load({
 					status && status.adminAuthed === false ? react.createElement("div", {
 						style: { marginTop: "4px", fontSize: "12px", color: "#f0a06a" },
 					}, "未认证：开关、通道、MCP 等操作需要上面的管理 Token") : null,
+				])),
+				row(react.createElement("div", null, [
+					label("更换管理 Token（随机生成并写入服务端，只显示这一次）"),
+					react.createElement("button", {
+						onClick: generateToken,
+						style: Object.assign({}, S.btn("#c9a227"), { padding: "5px 14px", fontSize: "13px" }),
+					}, "生成并启用新 Token"),
+					newTokenView ? react.createElement("div", {
+						style: {
+							marginTop: "8px", padding: "8px 10px", borderRadius: "8px", fontFamily: "monospace", fontSize: "12px",
+							background: "rgba(200,160,40,0.10)", border: "1px solid rgba(200,160,40,0.45)", wordBreak: "break-all", whiteSpace: "pre-wrap",
+						},
+					}, "新 Token（已保存到浏览器，请另存）：\n" + newTokenView) : null,
+				])),
+				row(react.createElement("div", null, [
+					label("CORS 白名单（每行一个 Origin，如 https://ops.example.com；留空=只允许同源）"),
+					react.createElement("textarea", {
+						value: corsText,
+						onChange: (e) => setCorsText(e.target.value),
+						rows: 3,
+						placeholder: "https://ops.example.com",
+						style: Object.assign({}, S.input, { minHeight: "64px", resize: "vertical" }),
+					}),
+				])),
+				row(react.createElement("div", null, [
+					label("对外监听放行路径（每行一个，必须以 /api/dsh/ 开头；/_gw 永远不放行）"),
+					react.createElement("textarea", {
+						value: allowText,
+						onChange: (e) => setAllowText(e.target.value),
+						rows: 5,
+						placeholder: "/api/dsh/ch/",
+						style: Object.assign({}, S.input, { minHeight: "96px", resize: "vertical", fontFamily: "monospace", fontSize: "12px" }),
+					}),
+					react.createElement("button", {
+						onClick: saveSecurity,
+						style: Object.assign({}, S.btn("#6ca4f0"), { marginTop: "8px", padding: "5px 14px", fontSize: "13px" }),
+					}, secSaved ? "已保存" : "保存白名单"),
+					react.createElement("button", {
+						onClick: resetAllow,
+						style: Object.assign({}, S.btn("#9a9a9a"), { marginTop: "8px", marginLeft: "8px", padding: "5px 14px", fontSize: "13px" }),
+					}, "恢复默认放行"),
 				])),
 				row(react.createElement("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, [
 					react.createElement("span", { key: "l", style: Object.assign({}, S.muted, { fontSize: "13px" }) }, "对外监听"),

@@ -106,6 +106,7 @@ function persistConfig() {
     publicRelay: { enabled: publicRelay.enabled, port: publicRelay.port },
     mcp: { enabled: mcp.enabled, token: mcp.token },
     corsOrigins: [...CORS_ORIGINS],
+    relayAllow,
     workspaceRoot,
   })
 }
@@ -128,6 +129,9 @@ function restore() {
     if (typeof cfg.adminToken === 'string' && cfg.adminToken) adminToken = cfg.adminToken
     bizEnabled = !!cfg.enabled
     if (Array.isArray(cfg.corsOrigins)) for (const o of cfg.corsOrigins) if (typeof o === 'string' && o) CORS_ORIGINS.add(o)
+    if (Array.isArray(cfg.relayAllow) && cfg.relayAllow.length > 0) {
+      try { relayAllow = normalizeRelayAllow(cfg.relayAllow) } catch { relayAllow = [...DEFAULT_RELAY_ALLOW] }
+    }
     if (typeof cfg.workspaceRoot === 'string' && cfg.workspaceRoot) workspaceRoot = cfg.workspaceRoot
   }
   if (!workspaceRoot) workspaceRoot = process.cwd()
@@ -622,11 +626,31 @@ function stopPublicRelay() {
   publicRelay.enabled = false
 }
 
-// 对外中继只放行明确列出的业务路径：管理接口 /_gw 永远不出去
-const PUBLIC_RELAY_ALLOW = ['/api/dsh/ch/', '/api/dsh/history', '/api/dsh/mcp', '/api/dsh/bots', '/api/dsh/channels', '/api/dsh/health']
+// 对外中继只放行明确列出的业务路径：管理接口 /_gw 永远不出去。
+// 列表可在设置页修改（POST /_gw/security），但 /_gw 无论怎么配都会被强制排除。
+const DEFAULT_RELAY_ALLOW = ['/api/dsh/ch/', '/api/dsh/history', '/api/dsh/mcp', '/api/dsh/bots', '/api/dsh/channels', '/api/dsh/health']
+let relayAllow = [...DEFAULT_RELAY_ALLOW]
+
+function normalizeRelayAllow(list) {
+  if (!Array.isArray(list)) throw httpError(400, 'relayAllow must be an array of paths')
+  const out = []
+  for (const raw of list) {
+    if (typeof raw !== 'string') continue
+    let p = raw.trim()
+    if (!p) continue
+    if (!p.startsWith('/api/dsh/')) throw httpError(400, 'relay path must start with /api/dsh/: ' + p)
+    if (/[*?]/.test(p)) throw httpError(400, 'wildcards are not allowed in relay paths: ' + p)
+    if (p === '/api/dsh/_gw' || p.startsWith('/api/dsh/_gw/')) continue // 管理接口永远排除
+    if (p.includes('..')) throw httpError(400, 'invalid relay path: ' + p)
+    if (!out.includes(p)) out.push(p)
+  }
+  if (out.length === 0) throw httpError(400, 'relayAllow cannot be empty')
+  return out
+}
+
 function relayPathAllowed(pathname) {
   if (pathname === '/api/dsh/_gw' || pathname.startsWith('/api/dsh/_gw/')) return false
-  return PUBLIC_RELAY_ALLOW.some((allow) => pathname === allow || pathname.startsWith(allow.endsWith('/') ? allow : allow + '/'))
+  return relayAllow.some((allow) => pathname === allow || pathname.startsWith(allow.endsWith('/') ? allow : allow + '/'))
 }
 
 function startPublicRelay(port) {
@@ -637,7 +661,7 @@ function startPublicRelay(port) {
     const pathname = path.split('?')[0]
     if (!relayPathAllowed(pathname)) {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ error: 'path not exposed by the public relay', allow: PUBLIC_RELAY_ALLOW }))
+      res.end(JSON.stringify({ error: 'path not exposed by the public relay', allow: relayAllow }))
       return
     }
     publicRelay.hits += 1
@@ -1769,6 +1793,7 @@ function buildControlHandler(ctx) {
           mcp: { enabled: mcp.enabled, tools: mcpTools().map((t) => t.name) },
           tokenFile: stateFile('gateway-config.json'),
           workspaceRoot,
+          relayAllow,
         }
         sendJson(res, 200, summary)
         return
@@ -1850,6 +1875,33 @@ function buildControlHandler(ctx) {
           },
           note: '令牌不通过接口返回，请直接读配置文件（权限 0600）',
         })
+        return
+      }
+      if (op === 'security') {
+        if (req.method === 'GET') {
+          sendJson(res, 200, { corsOrigins: [...CORS_ORIGINS], relayAllow, defaultRelayAllow: DEFAULT_RELAY_ALLOW })
+          return
+        }
+        if (req.method !== 'POST') throw httpError(405, 'method not allowed')
+        const args = await readJson(req)
+        if (args && args.corsOrigins !== undefined) {
+          if (!Array.isArray(args.corsOrigins)) throw httpError(400, 'corsOrigins must be an array')
+          const next = new Set()
+          for (const o of args.corsOrigins) {
+            if (typeof o !== 'string' || !o.trim()) continue
+            const v = o.trim()
+            if (v === '*') throw httpError(400, 'wildcard CORS origin is not allowed')
+            let ok = false
+            try { const u = new URL(v); ok = u.protocol === 'http:' || u.protocol === 'https:' } catch {}
+            if (!ok) throw httpError(400, 'invalid CORS origin: ' + v)
+            next.add(v)
+          }
+          CORS_ORIGINS.clear()
+          for (const v of next) CORS_ORIGINS.add(v)
+        }
+        if (args && args.relayAllow !== undefined) relayAllow = normalizeRelayAllow(args.relayAllow)
+        persistConfig()
+        sendJson(res, 200, { ok: true, corsOrigins: [...CORS_ORIGINS], relayAllow })
         return
       }
       if (op === 'setToken') {

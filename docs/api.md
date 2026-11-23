@@ -108,7 +108,31 @@ DSH 业务系统 HTTP API 网关对外接口的完整参考。对接开发请以
 
 新 token 不会回显；调用方自己输入了什么就是什么。
 
-### 2.5 对外监听（0.0.0.0 中继）
+### 2.5 白名单配置
+
+`GET /api/dsh/_gw/security`（admin）：
+
+```json
+{
+  "corsOrigins": ["https://ops.example.com"],
+  "relayAllow": ["/api/dsh/ch/", "/api/dsh/mcp"],
+  "defaultRelayAllow": ["/api/dsh/ch/", "/api/dsh/history", "/api/dsh/mcp", "/api/dsh/bots", "/api/dsh/channels", "/api/dsh/health"]
+}
+```
+
+`POST /api/dsh/_gw/security`（admin）：
+
+```bash
+curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
+  -d '{"corsOrigins":["https://ops.example.com"],"relayAllow":["/api/dsh/ch/","/api/dsh/mcp"]}' \
+  http://127.0.0.1:37901/api/dsh/_gw/security
+```
+
+- `corsOrigins`：每项必须是 `http(s)://host[:port]`，`*` 会被拒；留空表示只允许同源
+- `relayAllow`：必须以 `/api/dsh/` 开头；通配符会被拒；`/_gw` 条目会被自动剔除
+- 两处都能在设置页「安全与白名单」面板里改，改完立即生效并持久化
+
+### 2.6 对外监听（0.0.0.0 中继）
 
 DSH 自身拒绝绑定 wildcard 地址，插件用内建中继实现等效效果：在 `0.0.0.0:<port>` 监听，只转发**白名单**路径，其余返回 403：
 

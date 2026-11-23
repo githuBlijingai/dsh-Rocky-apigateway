@@ -4,7 +4,7 @@
 > 附带管理界面与内置文档。
 >
 > - 系统级安装：`dsh plugin --profile ds-bot add "file:/home/lijinghai/DS Bot/rocky-gateway"`
-> - 版本：1.0.2
+> - 版本：1.0.3
 > - 手册：`docs/manual.md`（英文；设置页「下载使用说明」下载同一份），API 细节见 `docs/api.md`
 
 ---
@@ -16,7 +16,7 @@
 | Bot 会话桥 | `POST /notify` 直接把一条消息注入指定 Bot 的**真实对话**；`GET /replies` 取回它那一轮的回复 |
 | 多通道 | 给任意 Bot 或群聊开一条通道，每条通道有自己的 **URL + token**，可随时轮换 |
 | 群聊互通 | 通道消息作为用户发言发进群聊，群成员的回复按发送人记录，能区分谁说的 |
-| 管理界面 | 设置页「DSH API 网关 → 会话通道」：新建、复制、换 token、删除、下载说明 |
+| 管理界面 | 设置页：会话通道增删换 token、贴入/轮换管理 token、编辑 CORS 与中继白名单、下载手册 |
 | 内置文档 | 设置页可下载完整 Markdown 使用说明 |
 | 对外监听 | 一键在 `0.0.0.0:<port>` 开中继，**只转发 `/api/dsh/*`**；开启后界面 URL 与 API 返回的 endpoint 自动切换为对外地址 |
 | MCP 服务 | 一键开启 MCP（HTTP JSON-RPC + SSE），其他 agent 用 12 个工具直接操作 Bot、群聊、通道与历史 |
@@ -88,7 +88,8 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | GET | `/api/dsh/_gw` | 网关信息 |
 | GET | `/api/dsh/_gw/status` | 非敏感摘要（免认证；`adminAuthed` 表示 token 是否被接受） |
 | POST | `/api/dsh/_gw/toggle` | 启停业务端点（每次切换） |
-| POST | `/api/dsh/_gw/setToken` | 修改 admin token |
+| GET/POST | `/api/dsh/_gw/security` | 白名单（CORS Origin、中继放行路径，admin；设置页可改） |
+| POST | `/api/dsh/_gw/setToken` | 修改 admin token（设置页可一键随机换新） |
 | GET | `/api/dsh/_gw/doc` | 下载内置手册（`rocky-gateway-manual.md`） |
 | GET | `/api/dsh/_gw/config` | 配置路径与脱敏内容（admin） |
 | GET/POST | `/api/dsh/_gw/public` | 查看/开关对外监听（`{enabled,port}`；重启不自动恢复，只放行白名单路径） |

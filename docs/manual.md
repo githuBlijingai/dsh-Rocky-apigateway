@@ -1,6 +1,6 @@
 # Rocky Gateway — Operations Manual
 
-Version 1.0.2 · A DSH plugin that exposes Bots, group chats, channels and an MCP server over HTTP.
+Version 1.0.3 · A DSH plugin that exposes Bots, group chats, channels and an MCP server over HTTP.
 
 > This is the single manual for the plugin. It replaces the two earlier Chinese handbooks
 > (usage manual and external-integration guide), which covered the same ground.
@@ -42,7 +42,9 @@ Rules the plugin enforces:
 - Channel listing shows `token` only to the admin; user keys receive `tokenMasked: true`.
 - Request bodies are capped at 1 MiB (`413` beyond that).
 - CORS is closed by default: `Access-Control-Allow-Origin` is echoed only for same-origin
-  requests or origins listed in `corsOrigins` in the config file. There is no wildcard.
+  requests or origins listed in the CORS allow-list. There is no wildcard.
+- Both allow-lists (CORS origins and public-relay paths) are edited in the settings UI
+  (**Allow-lists** panel) or via `POST /api/dsh/_gw/security`; the relay always excludes `/_gw`.
 - Workspace paths must stay inside `workspaceRoot` (default: the DSH working directory).
 - Task cancellation is authorized against the submitting user.
 
@@ -101,6 +103,7 @@ public.
 | GET | `/public` | Public relay state |
 | POST | `/public` | `{enabled:true, port}` or `{enabled:false}` |
 | GET | `/config` | Config path and redacted values |
+| GET/POST | `/security` | Read/update `corsOrigins` and `relayAllow` (admin) |
 | POST | `/setToken` | Replace the admin token (`{"token":"…"}`); nothing is echoed |
 | GET | `/doc` | Public; downloads this manual as Markdown |
 
@@ -188,9 +191,10 @@ Legacy clients can use the same URL with `"type": "sse"`.
 The relay binds `0.0.0.0:<port>` and proxies to the local DSH web server.
 
 - **Off by default, and it does not come back after a restart.** Enable it explicitly each time.
-- Allow-list (everything else is `403`):
+- Default allow-list (everything else is `403`):
   `/api/dsh/ch/`, `/api/dsh/history`, `/api/dsh/mcp`, `/api/dsh/bots`, `/api/dsh/channels`,
-  `/api/dsh/health`.
+  `/api/dsh/health`. Edit it in the settings UI; entries must start with `/api/dsh/`, wildcards are
+  rejected, and `/_gw` is always stripped.
 - `/api/dsh/_gw/*` is never exposed. Admin endpoints stay local-only.
 - Requests are forwarded with `X-Forwarded-Host/Proto/For`, so returned channel `endpoint`s use the
   public address automatically.
@@ -234,6 +238,9 @@ required per request; treat them as bearer secrets.
 
 ## 10. Changelog
 
+- **1.0.3** — Allow-lists and admin token are editable in the settings UI:
+  `GET/POST /api/dsh/_gw/security` for `corsOrigins` + `relayAllow`, plus a “generate and apply a new
+  admin token” button that shows the token once.
 - **1.0.2** — Security release: random admin token (no default), no token in unauthenticated
   responses, constant-time token checks, CORS allow-list, 1 MiB body cap, channel tokens masked for
   user keys, task-cancel ownership check, MCP without URL tokens, MCP token rotation clears
