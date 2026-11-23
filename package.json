@@ -1,6 +1,6 @@
 {
   "name": "rocky-gateway",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "磐石网关 Rocky Gateway：为 DSH 提供 Bot / 群聊多通道 HTTP API，含会话注入、双向通信、通道管理与内置文档。",
   "type": "module",
   "main": "host.js",
@@ -17,8 +17,7 @@
     "README.md",
     "LICENSE",
     "docs/api.md",
-    "docs/磐石网关使用手册.md",
-    "docs/磐石网关-外部对接文档.md"
+    "docs/manual.md"
   ],
   "keywords": [
     "rocky-gateway",

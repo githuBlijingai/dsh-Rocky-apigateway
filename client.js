@@ -11,7 +11,16 @@ window.__ModuleLoader__.load({
 		const CTL = "/api/dsh/_gw";
 		const BIZ = "/api/dsh";
 
+		// 管理 token 不再由 status 下发，放浏览器本地；首次从配置文件里抄一次
 		let cachedToken = null;
+		try { cachedToken = window.localStorage.getItem("rocky-gateway-admin-token") || null; } catch (e) {}
+		function setCachedToken(t) {
+			cachedToken = t || null;
+			try {
+				if (t) window.localStorage.setItem("rocky-gateway-admin-token", t);
+				else window.localStorage.removeItem("rocky-gateway-admin-token");
+			} catch (e) {}
+		}
 
 		async function call(path, method, body, token) {
 			const headers = { "Content-Type": "application/json" };
@@ -23,6 +32,7 @@ window.__ModuleLoader__.load({
 				body: body === undefined ? undefined : JSON.stringify(body),
 			});
 			const data = await res.json().catch(() => ({}));
+			if (res.status === 401) throw new Error("需要管理 Token：见配置文件 gateway-config.json（权限 0600）");
 			if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
 			return data;
 		}
@@ -33,10 +43,7 @@ window.__ModuleLoader__.load({
 		function useGatewayStatus() {
 			const [status, setStatus] = react.useState(null);
 			const refresh = react.useCallback(() => {
-				ctl("/status").then((s) => {
-					if (s && s.adminToken) cachedToken = s.adminToken;
-					setStatus(s);
-				}).catch((e) => console.error("[rocky-gateway] status:", e.message));
+				ctl("/status").then((s) => setStatus(s)).catch((e) => console.error("[rocky-gateway] status:", e.message));
 			}, []);
 			react.useEffect(() => {
 				refresh();
@@ -116,13 +123,7 @@ window.__ModuleLoader__.load({
 			const [copied, setCopied] = react.useState("");
 			const [help, setHelp] = react.useState(false);
 
-			const ensureToken = react.useCallback(async () => {
-				if (cachedToken) return;
-				try {
-					const s = await call(CTL + "/status");
-					if (s && s.adminToken) cachedToken = s.adminToken;
-				} catch (e) {}
-			}, []);
+			const ensureToken = react.useCallback(async () => {}, []);
 			const load = react.useCallback(() => {
 				ensureToken()
 					.then(() => biz("/channels"))
@@ -285,8 +286,8 @@ window.__ModuleLoader__.load({
 			const [mcpCopied, setMcpCopied] = react.useState("");
 
 			react.useEffect(() => {
-				if (status && status.adminToken) setToken(status.adminToken);
-			}, [status && status.adminToken]);
+				if (cachedToken) setToken(cachedToken);
+			}, []);
 
 			const loadPub = react.useCallback(() => {
 				ctl("/public").then((p) => {
@@ -295,11 +296,21 @@ window.__ModuleLoader__.load({
 				}).catch(() => {});
 			}, []);
 			react.useEffect(() => { loadPub() }, [loadPub]);
+			// 未认证时用公开摘要兜底显示
+			react.useEffect(() => {
+				if (status && status.public) {
+					setPub((prev) => prev || status.public);
+					if (status.public.port) setPubPort((prev) => prev || status.public.port);
+				}
+			}, [status && status.public]);
 
 			const loadMcp = react.useCallback(() => {
 				ctl("/mcp").then(setMcpInfo).catch(() => {});
 			}, []);
 			react.useEffect(() => { loadMcp() }, [loadMcp]);
+			react.useEffect(() => {
+				if (status && status.mcp) setMcpInfo((prev) => prev || { enabled: status.mcp.enabled, tools: status.mcp.tools, url: "", token: "" });
+			}, [status && status.mcp]);
 
 			const toggleMcp = async () => {
 				setError(null);
@@ -330,11 +341,16 @@ window.__ModuleLoader__.load({
 
 			const saveToken = async () => {
 				setError(null);
+				setCachedToken(token.trim());
+				setSaved(true); refresh();
+				setTimeout(() => setSaved(false), 2000);
+			};
+			const rotateToken = async () => {
+				setError(null);
 				try {
-					const r = await ctl("/setToken", "POST", { token });
-					if (r && r.adminToken) cachedToken = r.adminToken;
-					setSaved(true); refresh();
-					setTimeout(() => setSaved(false), 2000);
+					await ctl("/setToken", "POST", { token: token.trim() });
+					setCachedToken(token.trim());
+					refresh();
 				} catch (e) { setError(e.message); }
 			};
 			const openConfig = async () => {
@@ -354,7 +370,7 @@ window.__ModuleLoader__.load({
 					const url = URL.createObjectURL(blob);
 					const a = document.createElement("a");
 					a.href = url;
-					a.download = "磐石网关使用说明.md";
+					a.download = "rocky-gateway-manual.md";
 					document.body.appendChild(a);
 					a.click();
 					document.body.removeChild(a);
@@ -366,10 +382,6 @@ window.__ModuleLoader__.load({
 			const toggle = async () => {
 				setError(null);
 				try {
-					if (!cachedToken) {
-						const s = await ctl("/status");
-						if (s && s.adminToken) cachedToken = s.adminToken;
-					}
 					await ctl("/toggle", "POST", {});
 					refresh();
 				} catch (e) { setError(e.message); }
@@ -394,9 +406,9 @@ window.__ModuleLoader__.load({
 					error ? react.createElement("span", { style: { color: "#f08a6a", fontSize: "12px" } }, error) : null,
 				])),
 				row(react.createElement("div", null, [
-					label("管理 Token（请求头 x-api-key 或 Authorization: Bearer）"),
+					label("管理 Token（不再由接口下发，从配置文件里抄一次；请求头 x-api-key 或 Authorization: Bearer）"),
 					react.createElement("input", {
-						type: "text", value: token,
+						type: "password", value: token,
 						onChange: (e) => setToken(e.target.value),
 						placeholder: "dsh-admin-…",
 						style: S.input,
@@ -404,7 +416,17 @@ window.__ModuleLoader__.load({
 					react.createElement("button", {
 						onClick: saveToken,
 						style: Object.assign({}, S.btn("#6ca4f0"), { marginTop: "8px", padding: "5px 14px", fontSize: "13px" }),
-					}, saved ? "已保存" : "保存 Token"),
+					}, saved ? "已保存" : "保存到浏览器"),
+					react.createElement("button", {
+						onClick: rotateToken,
+						style: Object.assign({}, S.btn("#c9a227"), { marginTop: "8px", marginLeft: "8px", padding: "5px 14px", fontSize: "13px" }),
+					}, "设为服务端 Token"),
+					status && status.tokenFile ? react.createElement("div", {
+						style: Object.assign({ marginTop: "6px", fontSize: "12px" }, S.muted),
+					}, "Token 文件：" + status.tokenFile + "（权限 0600）") : null,
+					status && status.adminAuthed === false ? react.createElement("div", {
+						style: { marginTop: "4px", fontSize: "12px", color: "#f0a06a" },
+					}, "未认证：开关、通道、MCP 等操作需要上面的管理 Token") : null,
 				])),
 				row(react.createElement("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, [
 					react.createElement("span", { key: "l", style: Object.assign({}, S.muted, { fontSize: "13px" }) }, "对外监听"),

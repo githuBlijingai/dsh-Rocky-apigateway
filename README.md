@@ -4,8 +4,8 @@
 > 附带管理界面与内置文档。
 >
 > - 系统级安装：`dsh plugin --profile ds-bot add "file:/home/lijinghai/DS Bot/rocky-gateway"`
-> - 版本：1.0.1
-> - 详细中文手册见 `docs/磐石网关使用手册.md`（也可在设置页点「下载使用说明」）
+> - 版本：1.0.2
+> - 手册：`docs/manual.md`（英文；设置页「下载使用说明」下载同一份），API 细节见 `docs/api.md`
 
 ---
 
@@ -38,19 +38,17 @@ dsh plugin --profile ds-bot add "file:/home/lijinghai/DS Bot/rocky-gateway"
 
 装完重启 DSH，或在插件管理器里把 `include:rocky-gateway` 关闭再开启（热重载，不重启也行）。
 
-### 2. 启用业务端点
+### 2. 取管理 token 并启用业务端点
+
+1.0.2 起没有默认 token：首次启动随机生成，写入 `0600` 的配置文件。
 
 ```bash
-curl -X POST -H "x-api-key: <adminToken>" http://127.0.0.1:37901/api/dsh/_gw/toggle
-curl -s http://127.0.0.1:37901/api/dsh/_gw/status
+ADMIN=$(python3 -c "import json;print(json.load(open('$HOME/.ds-bot/.dsh-api/gateway-config.json'))['adminToken'])")
+curl -s -H "x-api-key: $ADMIN" http://127.0.0.1:37901/api/dsh/_gw/status
+curl -X POST -H "x-api-key: $ADMIN" http://127.0.0.1:37901/api/dsh/_gw/toggle
 ```
 
-默认 admin token 是 `dsh-admin-2024`，**安装后请立刻修改**：
-
-```bash
-curl -X POST -H "x-api-key: dsh-admin-2024" -H 'Content-Type: application/json' \
-  -d '{"token":"dsh-admin-换成你的"}' http://127.0.0.1:37901/api/dsh/_gw/setToken
-```
+未认证的 `GET /status` 只返回非敏感摘要；任何接口都不再下发 token。设置页需要粘贴一次 token，浏览器会记住。
 
 ### 3. 建一条通道
 
@@ -88,12 +86,12 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/dsh/_gw` | 网关信息 |
-| GET | `/api/dsh/_gw/status` | 状态（含 adminToken，勿外泄） |
+| GET | `/api/dsh/_gw/status` | 非敏感摘要（免认证；`adminAuthed` 表示 token 是否被接受） |
 | POST | `/api/dsh/_gw/toggle` | 启停业务端点（每次切换） |
 | POST | `/api/dsh/_gw/setToken` | 修改 admin token |
-| GET | `/api/dsh/_gw/doc` | 下载内置使用说明（Markdown） |
-| GET | `/api/dsh/_gw/config` | 查看配置文件路径与内容 |
-| GET/POST | `/api/dsh/_gw/public` | 查看/开关对外监听（`{enabled,port}`） |
+| GET | `/api/dsh/_gw/doc` | 下载内置手册（`rocky-gateway-manual.md`） |
+| GET | `/api/dsh/_gw/config` | 配置路径与脱敏内容（admin） |
+| GET/POST | `/api/dsh/_gw/public` | 查看/开关对外监听（`{enabled,port}`；重启不自动恢复，只放行白名单路径） |
 | GET/POST | `/api/dsh/_gw/mcp` | 查看/开关 MCP 服务（`{enabled,rotate}`） |
 | POST | `/api/dsh/mcp` | MCP JSON-RPC 端点（回 JSON；带 `Accept: text/event-stream` 回 SSE） |
 | GET | `/api/dsh/mcp` | MCP 事件流（旧版 HTTP+SSE 在此拿 `endpoint` 事件） |
@@ -106,7 +104,7 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | GET | `/api/dsh/models` | user | 模型列表 |
 | POST/GET/DELETE | `/api/dsh/users` | admin | 用户管理 |
 | POST/GET/DELETE | `/api/dsh/workspaces` | admin | 工作区管理 |
-| POST/GET | `/api/dsh/task` | user | 任务提交/查询 |
+| POST/GET | `/api/dsh/task` | user | 任务提交/查询/取消（仅限自己的任务） |
 | GET/DELETE | `/api/dsh/memory` | user | 记忆读写 |
 | GET | `/api/dsh/bots` | user/admin | Bot 列表 |
 | POST | `/api/dsh/notify` | user/admin | 注入消息到 Bot 会话 |
@@ -114,7 +112,7 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | GET | `/api/dsh/targets` | user/admin | 可选目标（Bot + 群聊） |
 | GET | `/api/dsh/chats` | user/admin | 会话总览：Bot/群聊 + 它们已有的通道（含 id、token） |
 | GET | `/api/dsh/channels/by-target` | user/admin | 按目标查通道：`?type=bot\|group&target=名字或id` |
-| GET | `/api/dsh/channels` | user/admin | 通道列表 |
+| GET | `/api/dsh/channels` | user/admin | 通道列表（普通 key 拿到遮蔽后的 `tokenMasked`） |
 | POST/DELETE | `/api/dsh/channels` | admin | 建通道 / 删通道 |
 | POST | `/api/dsh/channels/:id/rotate` | admin | 轮换通道 token |
 | POST/GET | `/api/dsh/ch/:id/messages` | 通道 token | 通道收发消息 |
@@ -124,7 +122,7 @@ curl -G 'http://127.0.0.1:37901/api/dsh/ch/<通道id>/messages' \
 | POST | `/api/dsh/agents/create-bot` | admin | 创建 Bot（可自动建通道） |
 | POST | `/api/dsh/agents/create-group` | admin | 创建群聊（可自动建通道） |
 
-完整请求/响应示例见 **[docs/api.md](docs/api.md)**；外部客户端从零对接见 **[docs/磐石网关-外部对接文档.md](docs/磐石网关-外部对接文档.md)**。
+完整请求/响应示例见 **[docs/api.md](docs/api.md)**；部署、安全模型、MCP 与排错见 **[docs/manual.md](docs/manual.md)**。
 
 ---
 

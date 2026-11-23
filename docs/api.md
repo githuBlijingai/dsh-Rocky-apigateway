@@ -27,7 +27,7 @@ DSH 业务系统 HTTP API 网关对外接口的完整参考。对接开发请以
 
 | 角色 | 凭证 | 获取方式 | 权限 |
 |---|---|---|---|
-| admin | admin token | 默认 `dsh-admin-2024`，通过 `setToken` 或设置页修改 | 启停服务、管用户/工作区、建删通道、换通道 token、看文档配置 |
+| admin | admin token | 1.0.2 起随机生成，见 `$DSH_HOME/.dsh-api/gateway-config.json`（0600）；可用 `setToken` 或设置页更换 | 启停服务、管用户/工作区、建删通道、换通道 token、看文档配置 |
 | user | apiKey | 创建用户时返回 | 提交任务、查询任务、读写记忆、看会话总览与通道 |
 | channel | 通道 token（`chk-…`） | 建通道时返回，可随时 `/channels/:id/rotate` 轮换 | 只收发该通道的消息 |
 
@@ -55,18 +55,30 @@ DSH 业务系统 HTTP API 网关对外接口的完整参考。对接开发请以
 
 `GET /api/dsh/_gw/status`
 
-免鉴权。返回：
+免鉴权，只返回非敏感摘要；**任何令牌都不出现在响应里**。带 admin token 请求时 `adminAuthed` 为 `true`。
 
 ```json
-{ "enabled": false, "adminToken": "dsh-admin-2024", "users": 3, "workspaces": 2 }
+{
+  "enabled": false,
+  "adminAuthed": false,
+  "users": 3,
+  "workspaces": 2,
+  "public": { "enabled": false, "port": 8787, "addresses": [] },
+  "mcp": { "enabled": true, "tools": ["list_chats", "…"] },
+  "tokenFile": "/home/…/.dsh-api/gateway-config.json",
+  "workspaceRoot": "/home/…/DS Bot"
+}
 ```
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | enabled | boolean | 业务端点是否已启用 |
-| adminToken | string | 当前 admin token（⚠️ 敏感） |
-| users | number | 已注册用户数 |
-| workspaces | number | 已创建工作区数 |
+| adminAuthed | boolean | 请求头里的 token 是否被接受 |
+| users / workspaces | number | 已注册用户数 / 工作区数 |
+| public | object | 对外监听状态（地址、命中数） |
+| mcp | object | MCP 是否开启、工具名 |
+| tokenFile | string | 管理 token 所在文件（权限 0600），需自行读取 |
+| workspaceRoot | string | 工作区路径允许的根目录 |
 
 ### 2.3 启停业务端点
 
@@ -91,12 +103,18 @@ DSH 业务系统 HTTP API 网关对外接口的完整参考。对接开发请以
 返回：
 
 ```json
-{ "ok": true, "adminToken": "my-new-admin-token" }
+{ "ok": true, "tokenSet": true }
 ```
+
+新 token 不会回显；调用方自己输入了什么就是什么。
 
 ### 2.5 对外监听（0.0.0.0 中继）
 
-DSH 自身拒绝绑定 wildcard 地址，插件用内建中继实现等效效果：在 `0.0.0.0:<port>` 监听，**只转发 `/api/dsh/*`**，其他路径返回 403。
+DSH 自身拒绝绑定 wildcard 地址，插件用内建中继实现等效效果：在 `0.0.0.0:<port>` 监听，只转发**白名单**路径，其余返回 403：
+
+`/api/dsh/ch/`、`/api/dsh/history`、`/api/dsh/mcp`、`/api/dsh/bots`、`/api/dsh/channels`、`/api/dsh/health`。
+
+管理接口 `/api/dsh/_gw/*` **永远不对外**。
 
 `GET /api/dsh/_gw/public`（admin token）：
 
@@ -118,10 +136,10 @@ curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
   -d '{"enabled":true,"port":8787}' http://127.0.0.1:37901/api/dsh/_gw/public
 ```
 
-- 开关与端口持久化在 `gateway-config.json`，重启自动恢复
+- 端口持久化在 `gateway-config.json`，但**重启后不会自动恢复**，必须每次显式开启
 - `addresses` 列出本机非回环 IPv4，直接给其他机器用
-- 只放行 `/api/dsh` 前缀，DSH 界面和其他 API 不对外
-- 明文 HTTP，token 会在网络上传输；跨网段请自行加 TLS 反代与 IP 白名单
+- 只放行上面的白名单路径，DSH 界面、用户/工作区/任务接口都不对外
+- 明文 HTTP，token 会在网络上传输；跨网段必须用 TLS 反代（nginx/Caddy/隧道）+ IP 白名单
 - **地址自动切换**：中继会透传 `x-forwarded-host`，所以通过对外端口调用 `GET /channels`、`GET /ch/<id>` 时，返回的 `endpoint` 是对外地址；本机调用仍是本机地址。外部前端直接取 `endpoint` 即可
 - 通道定义写在 `channels.json`，每次覆盖前保留 `.bak`；文件为空或损坏时启动会自动从备份回滚
 
@@ -379,14 +397,14 @@ curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
 
 ```bash
 curl -X POST http://<dsh-host>/api/dsh/_gw/toggle \
-  -H "x-api-key: dsh-admin-2024"
+  -H "x-api-key: <adminToken>"
 ```
 
 ### 步骤 2：创建用户（拿到 apiKey）
 
 ```bash
 curl -X POST http://<dsh-host>/api/dsh/users \
-  -H "x-api-key: dsh-admin-2024" \
+  -H "x-api-key: <adminToken>" \
   -H "Content-Type: application/json" \
   -d '{ "name": "my-biz" }'
 # → { "id": "u-xxx", "apiKey": "dsh-xxx", ... }
@@ -396,7 +414,7 @@ curl -X POST http://<dsh-host>/api/dsh/users \
 
 ```bash
 curl -X POST http://<dsh-host>/api/dsh/workspaces \
-  -H "x-api-key: dsh-admin-2024" \
+  -H "x-api-key: <adminToken>" \
   -H "Content-Type: application/json" \
   -d '{ "path": "D:/projects/my-app", "name": "我的项目" }'
 # → { "id": "ws-xxx", ... }
@@ -813,7 +831,7 @@ curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
   -d '{"enabled":true,"rotate":true}' http://127.0.0.1:37901/api/dsh/_gw/mcp
 ```
 
-- 开关状态与 token 持久化在 `gateway-config.json`，重启自动恢复
+- 开关状态与 token 持久化在 `gateway-config.json`，重启后按配置恢复；轮换 token 会关闭所有 SSE 流并清空会话
 - 开启对外监听时，MCP 也走对外地址：`http://<IP>:8787/api/dsh/mcp`
 
 ### 10.2 协议与传输

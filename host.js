@@ -3,8 +3,9 @@
 //  - 控制端点 /api/dsh/_gw/* 始终监听（默认开启），供 Client UI 查询/开关/配 token
 //  - 业务端点 /api/dsh/* 默认关闭，通过控制端点手动启用
 //  - 状态/用户/工作区持久化在 $DSH_HOME/.dsh-api/
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { join, dirname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer, request as httpProxyRequest } from 'node:http'
 import { networkInterfaces } from 'node:os'
@@ -36,7 +37,11 @@ const CTL_PREFIX = '/api/dsh/_gw'
 const BIZ_PREFIX = '/api/dsh'
 const STATE_DIR = '.dsh-api'
 
-let adminToken = 'dsh-admin-2024'
+// 不设默认管理 token：首次启动随机生成，写进 0600 的配置文件。
+let adminToken = ''
+const MAX_BODY_BYTES = 1024 * 1024
+const CORS_ORIGINS = new Set()
+let workspaceRoot = ''
 let bizEnabled = false
 let bizDisposer = null
 let stateDir = null
@@ -84,7 +89,9 @@ function readJsonFile(name) {
 
 function writeJsonFile(name, value) {
   try {
-    writeFileSync(stateFile(name), JSON.stringify(value, null, 2), 'utf8')
+    const file = stateFile(name)
+    writeFileSync(file, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 })
+    try { chmodSync(file, 0o600) } catch {}
   } catch (err) {
     console.error(`[rocky-gateway] write failed ${name}: ${err?.message ?? err}`)
   }
@@ -98,6 +105,8 @@ function persistConfig() {
     enabled: bizEnabled,
     publicRelay: { enabled: publicRelay.enabled, port: publicRelay.port },
     mcp: { enabled: mcp.enabled, token: mcp.token },
+    corsOrigins: [...CORS_ORIGINS],
+    workspaceRoot,
   })
 }
 
@@ -118,11 +127,45 @@ function restore() {
   if (cfg) {
     if (typeof cfg.adminToken === 'string' && cfg.adminToken) adminToken = cfg.adminToken
     bizEnabled = !!cfg.enabled
+    if (Array.isArray(cfg.corsOrigins)) for (const o of cfg.corsOrigins) if (typeof o === 'string' && o) CORS_ORIGINS.add(o)
+    if (typeof cfg.workspaceRoot === 'string' && cfg.workspaceRoot) workspaceRoot = cfg.workspaceRoot
+  }
+  if (!workspaceRoot) workspaceRoot = process.cwd()
+  if (!adminToken) { adminToken = newAdminToken(); persistConfig() }
+  // 历史文件可能还是 644，统一收紧到 0600
+  for (const name of ['gateway-config.json', 'users.json', 'workspaces.json', 'channels.json']) {
+    try { chmodSync(stateFile(name), 0o600) } catch {}
   }
 }
 
 // ---------- 工具 ----------
 function httpError(statusCode, message) { const e = new Error(message); e.statusCode = statusCode; return e }
+
+// 所有令牌用 CSPRNG 生成，不再用 Math.random
+// CORS：默认不开放跨域，只回显同源或显式白名单里的 Origin
+function applyCors(req, res) {
+  const origin = req && req.headers ? req.headers.origin : null
+  if (!origin) return
+  let allowed = CORS_ORIGINS.has(origin)
+  if (!allowed) {
+    try { allowed = new URL(origin).host === (req.headers.host || '') } catch {}
+  }
+  if (!allowed) return
+  res.setHeader('Access-Control-Allow-Origin', origin)
+  res.setHeader('Vary', 'Origin')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, Authorization, Mcp-Session-Id, MCP-Protocol-Version')
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id')
+}
+
+function randomToken(bytes) { return randomBytes(bytes).toString('base64url') }
+function newAdminToken() { return 'dsh-admin-' + randomToken(24) }
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  const ba = Buffer.from(a), bb = Buffer.from(b)
+  if (ba.length !== bb.length) return false
+  try { return timingSafeEqual(ba, bb) } catch { return false }
+}
 
 function parsePath(url) {
   const q = url.indexOf('?')
@@ -142,13 +185,27 @@ function parsePath(url) {
   return { pathname, params }
 }
 
-function readBody(req) {
+function readBody(req, limit) {
+  const max = Number.isInteger(limit) ? limit : MAX_BODY_BYTES
   return new Promise((resolve, reject) => {
     let body = ''
+    let size = 0
+    let done = false
     req.setEncoding('utf8')
-    req.on('data', (c) => { body += c })
-    req.on('end', () => resolve(body))
-    req.on('error', reject)
+    req.on('data', (c) => {
+      if (done) return
+      size += Buffer.byteLength(c)
+      if (size > max) {
+        done = true
+        // 不直接断连接：先拒绝并排空剩余数据，让调用方能收到正常的 413 响应
+        try { req.resume() } catch {}
+        reject(httpError(413, 'request body too large (limit ' + max + ' bytes)'))
+        return
+      }
+      body += c
+    })
+    req.on('end', () => { if (!done) { done = true; resolve(body) } })
+    req.on('error', (err) => { if (!done) { done = true; reject(err) } })
   })
 }
 
@@ -164,7 +221,7 @@ function blocksToText(blocks) {
 }
 
 function randId(prefix) { return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) }
-function apiKey() { return 'dsh-' + Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10) }
+function apiKey() { return 'dsh-' + randomToken(18) }
 function makeMessageId() { return 'msg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12) }
 function memKey(u, w) { return u + ':' + w }
 function memSessionId(u, w) { return 'mem-' + u + '-' + w }
@@ -426,9 +483,11 @@ async function getTask(ctx, userId, taskId) {
   return { taskId, status: running ? 'running' : 'done', output, messages, sessionId: rec.sessionId, workspaceId: rec.workspaceId, submittedAt: rec.submittedAt }
 }
 
-function cancelTask(taskId) {
+function cancelTask(taskId, userId) {
   const rec = pending.get(taskId)
   if (!rec) throw httpError(404, 'task not found')
+  // 只能取消自己提交的任务
+  if (rec.userId !== userId) throw httpError(404, 'task not found')
   pending.delete(taskId)
   return { taskId, cancelled: true }
 }
@@ -473,8 +532,11 @@ function deleteUser(userId) {
 }
 
 async function createWorkspace(ctx, args) {
-  const path = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null
-  if (!path) throw httpError(400, 'path is required')
+  const raw = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null
+  if (!raw) throw httpError(400, 'path is required')
+  const root = resolve(workspaceRoot || process.cwd())
+  const path = resolve(raw)
+  if (path !== root && !path.startsWith(root + sep)) throw httpError(400, 'path escapes workspace root: ' + root)
   const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : path
   const id = randId('ws'); const hostSessionId = 'host-' + id
   let nativeId
@@ -521,7 +583,7 @@ function authKey(req) {
 
 function requireAdmin(req) {
   const key = authKey(req)
-  if (key !== adminToken) throw httpError(401, 'admin key required')
+  if (!key || !safeEqual(key, adminToken)) throw httpError(401, 'admin key required')
   return 'admin'
 }
 
@@ -535,7 +597,7 @@ function requireUser(req) {
 
 function requireAnyUser(req) {
   const key = authKey(req)
-  if (key && key === adminToken) return { id: 'admin', name: 'admin' }
+  if (key && safeEqual(key, adminToken)) return { id: 'admin', name: 'admin' }
   const user = key ? users.get(key) : undefined
   if (!user) throw httpError(401, 'api key or admin token required')
   return user
@@ -560,14 +622,22 @@ function stopPublicRelay() {
   publicRelay.enabled = false
 }
 
+// 对外中继只放行明确列出的业务路径：管理接口 /_gw 永远不出去
+const PUBLIC_RELAY_ALLOW = ['/api/dsh/ch/', '/api/dsh/history', '/api/dsh/mcp', '/api/dsh/bots', '/api/dsh/channels', '/api/dsh/health']
+function relayPathAllowed(pathname) {
+  if (pathname === '/api/dsh/_gw' || pathname.startsWith('/api/dsh/_gw/')) return false
+  return PUBLIC_RELAY_ALLOW.some((allow) => pathname === allow || pathname.startsWith(allow.endsWith('/') ? allow : allow + '/'))
+}
+
 function startPublicRelay(port) {
   stopPublicRelay()
   const target = relayTarget()
   const server = createServer((req, res) => {
     const path = req.url || '/'
-    if (!path.startsWith('/api/dsh')) {
+    const pathname = path.split('?')[0]
+    if (!relayPathAllowed(pathname)) {
       res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ error: 'only /api/dsh/* is reachable through the public relay' }))
+      res.end(JSON.stringify({ error: 'path not exposed by the public relay', allow: PUBLIC_RELAY_ALLOW }))
       return
     }
     publicRelay.hits += 1
@@ -715,12 +785,13 @@ function mcpRegisterSession(key) {
 }
 
 // 返回本次请求实际用于认证的凭证标识，供建立会话用
+// 凭证只能走请求头：URL 参数会进日志/历史，不再接受。
 function mcpAuth(req, url) {
   const q = url && url.searchParams
-  const key = authKey(req) || (q ? (q.get('token') || q.get('apiKey')) : null)
+  const key = authKey(req)
   if (key) {
-    if (mcp.token && key === mcp.token) return key
-    if (key === adminToken) return key
+    if (mcp.token && safeEqual(key, mcp.token)) return key
+    if (safeEqual(key, adminToken)) return key
     throw httpError(401, 'invalid MCP token')
   }
   // 旧版 HTTP+SSE 客户端只在 GET 上带凭证：用服务端下发的 sessionId 续认证
@@ -786,7 +857,6 @@ const MCP_CORS_HEADERS = 'Content-Type, x-api-key, Authorization, Mcp-Session-Id
 
 function mcpRespond(res, payload, status, extraHeaders) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Headers', MCP_CORS_HEADERS)
   res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id')
   if (extraHeaders) for (const k of Object.keys(extraHeaders)) res.setHeader(k, extraHeaders[k])
@@ -801,7 +871,6 @@ function mcpSseStart(res, extraHeaders) {
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
-    'Access-Control-Allow-Origin': '*',
     'Access-Control-Expose-Headers': 'Mcp-Session-Id',
   }, extraHeaders || {})
   res.writeHead(200, headers)
@@ -842,7 +911,7 @@ function mcpOpenSseStream(req, res) {
 
 async function mcpHandler(ctx, req, res) {
   const url = new URL(req.url || '/', 'http://localhost')
-  res.setHeader('Access-Control-Allow-Origin', '*')
+  applyCors(req, res)
   res.setHeader('Access-Control-Allow-Methods', 'POST, GET, DELETE, OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', MCP_CORS_HEADERS)
   res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id')
@@ -1004,7 +1073,7 @@ function startMcp(ctx) {
   if (mcp.server) return
   const webServer = ctx.get('webServer')
   if (!webServer) throw httpError(503, 'webServer unavailable')
-  if (!mcp.token) mcp.token = 'mcp-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 10)
+  if (!mcp.token) mcp.token = 'mcp-' + randomToken(24)
   disposeStaleMcpRoutes()
   // 用「精确路径」注册：DSH 的路由匹配是 exact 优先、再按最长前缀，
   // 而重复的 (kind,path) 会直接抛错。若旧实例还占着 /api/dsh/mcp 的前缀路由，
@@ -1043,7 +1112,6 @@ function stopMcp() {
 
 function sendJson(res, status, payload) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8')
-  res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, Authorization')
   res.writeHead(status)
@@ -1189,7 +1257,7 @@ function listTargets() {
 }
 
 function newChannelId() { return 'ch-' + Date.now().toString(36).slice(-6) + Math.random().toString(36).slice(2, 6) }
-function newChannelToken() { return 'chk-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 12) }
+function newChannelToken() { return 'chk-' + randomToken(24) }
 
 function resolveChannelTarget(type, target) {
   if (type === 'bot') {
@@ -1226,12 +1294,16 @@ function createChannel(args, origin) {
   return channelPublic(channel, origin)
 }
 
-function channelPublic(c, origin) {
+function channelPublic(c, origin, opts) {
+  const includeToken = !opts || opts.includeToken !== false
   const path = '/api/dsh/ch/' + c.id + '/messages'
-  return { id: c.id, name: c.name, type: c.type, targetId: c.targetId, targetName: c.targetName, token: c.token, createdAt: c.createdAt, path, ...(origin ? { endpoint: origin + path } : {}) }
+  const out = { id: c.id, name: c.name, type: c.type, targetId: c.targetId, targetName: c.targetName, createdAt: c.createdAt, path, ...(origin ? { endpoint: origin + path } : {}) }
+  if (includeToken) out.token = c.token
+  else out.tokenMasked = true
+  return out
 }
 
-function listChannels(origin) { return [...channels.values()].map((c) => channelPublic(c, origin)) }
+function listChannels(origin, includeToken) { return [...channels.values()].map((c) => channelPublic(c, origin, { includeToken })) }
 
 function deleteChannel(id) {
   if (!channels.has(id)) throw httpError(404, 'channel not found')
@@ -1297,12 +1369,12 @@ function channelOfTarget(type, targetId, origin) {
   return null
 }
 
-function findChannelsByTarget(type, target, origin) {
+function findChannelsByTarget(type, target, origin, includeToken) {
   if (type !== 'bot' && type !== 'group') throw httpError(400, 'type must be bot or group')
   const resolved = resolveChannelTarget(type, target)
   const matched = [...channels.values()]
     .filter((c) => c.type === type && c.targetId === resolved.targetId)
-    .map((c) => channelPublic(c, origin))
+    .map((c) => channelPublic(c, origin, { includeToken }))
   return { type, targetName: resolved.targetName, targetId: resolved.targetId, channels: matched }
 }
 
@@ -1544,6 +1616,7 @@ function listBots() {
 function buildHandler(ctx) {
   return async (req, res) => {
     try {
+      applyCors(req, res)
       if (req.method === 'OPTIONS') { sendJson(res, 204, {}); return }
       const { pathname, params } = parsePath(req.url || '/')
       const rest = pathname.startsWith(BIZ_PREFIX) ? pathname.slice(BIZ_PREFIX.length) : pathname
@@ -1561,11 +1634,11 @@ function buildHandler(ctx) {
         payload = listChats(origin)
       } else if (segments[0] === 'channels') {
         if (req.method === 'GET' && segments.length === 2 && segments[1] === 'by-target') {
-          requireAnyUser(req)
-          payload = findChannelsByTarget(params.type, params.target, origin)
+          const who = requireAnyUser(req)
+          payload = findChannelsByTarget(params.type, params.target, origin, who.id === 'admin')
         } else if (req.method === 'GET' && segments.length === 1) {
-          requireAnyUser(req)
-          payload = listChannels(origin)
+          const who = requireAnyUser(req)
+          payload = listChannels(origin, who.id === 'admin')
         } else {
           requireAdmin(req)
           if (req.method === 'POST' && segments.length === 1) payload = createChannel(await readJson(req), origin)
@@ -1646,7 +1719,7 @@ function buildHandler(ctx) {
           if (typeof args.workspaceId !== 'string' || !args.workspaceId) throw httpError(400, 'workspaceId is required')
           payload = await submitTask(ctx, user.id, args.workspaceId, args)
         } else if (req.method === 'GET' && segments.length === 2) payload = await getTask(ctx, user.id, segments[1])
-        else if (req.method === 'POST' && segments.length === 3 && segments[2] === 'cancel') payload = cancelTask(segments[1])
+        else if (req.method === 'POST' && segments.length === 3 && segments[2] === 'cancel') payload = cancelTask(segments[1], user.id)
         else throw httpError(404, 'task endpoint not found')
       } else if (segments[0] === 'memory') {
         const user = requireUser(req)
@@ -1672,6 +1745,7 @@ function buildHandler(ctx) {
 function buildControlHandler(ctx) {
   return async (req, res) => {
     try {
+      applyCors(req, res)
       if (req.method === 'OPTIONS') { sendJson(res, 204, {}); return }
       const { pathname } = parsePath(req.url || '/')
       const rest = pathname.startsWith(CTL_PREFIX) ? pathname.slice(CTL_PREFIX.length) : pathname
@@ -1683,7 +1757,35 @@ function buildControlHandler(ctx) {
       const op = segments[0]
       if (op === 'status') {
         if (req.method !== 'GET') throw httpError(405, 'method not allowed')
-        sendJson(res, 200, { enabled: bizEnabled, adminToken, users: users.size, workspaces: workspaces.size, public: publicRelayStatus() })
+        // 未认证只给非敏感摘要；任何令牌都不出现在响应里
+        const key = authKey(req)
+        const isAdmin = !!key && safeEqual(key, adminToken)
+        const summary = {
+          enabled: bizEnabled,
+          adminAuthed: isAdmin,
+          users: users.size,
+          workspaces: workspaces.size,
+          public: publicRelayStatus(),
+          mcp: { enabled: mcp.enabled, tools: mcpTools().map((t) => t.name) },
+          tokenFile: stateFile('gateway-config.json'),
+          workspaceRoot,
+        }
+        sendJson(res, 200, summary)
+        return
+      }
+      if (op === 'doc') {
+        if (req.method !== 'GET') throw httpError(405, 'method not allowed')
+        let markdown = ''
+        try {
+          const dir = dirname(fileURLToPath(import.meta.url))
+          markdown = readFileSync(join(dir, 'docs', 'manual.md'), 'utf8')
+        } catch (err) {
+          throw httpError(500, 'doc unavailable: ' + (err && err.message ? err.message : err))
+        }
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
+        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent('rocky-gateway-manual.md'))
+        res.writeHead(200)
+        res.end(markdown)
         return
       }
       // 以下操作需 admin token
@@ -1708,7 +1810,12 @@ function buildControlHandler(ctx) {
         if (req.method === 'GET') { sendJson(res, 200, mcpPublicStatus()); return }
         if (req.method !== 'POST') throw httpError(405, 'method not allowed')
         const args = await readJson(req)
-        if (args && args.rotate === true) { mcp.token = 'mcp-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 10) }
+        if (args && args.rotate === true) {
+          mcp.token = 'mcp-' + randomToken(24)
+          // 轮换后旧会话立即失效
+          for (const stream of Array.from(mcp.streams)) mcpSseClose(stream)
+          mcp.sessions.clear()
+        }
         if (args && args.enabled === true) startMcp(ctx)
         else stopMcp()
         persistConfig()
@@ -1726,31 +1833,23 @@ function buildControlHandler(ctx) {
           await new Promise((r) => setTimeout(r, 120))
         } else {
           stopPublicRelay()
-      stopMcp()
           persistConfig()
         }
         sendJson(res, 200, publicRelayStatus())
         return
       }
-      if (op === 'doc') {
-        if (req.method !== 'GET') throw httpError(405, 'method not allowed')
-        let markdown = ''
-        try {
-          const dir = dirname(fileURLToPath(import.meta.url))
-          markdown = readFileSync(join(dir, 'docs', '磐石网关使用手册.md'), 'utf8')
-        } catch (err) {
-          throw httpError(500, 'doc unavailable: ' + (err && err.message ? err.message : err))
-        }
-        res.setHeader('Content-Type', 'text/markdown; charset=utf-8')
-        res.setHeader('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent('磐石网关使用手册.md'))
-        res.setHeader('Access-Control-Allow-Origin', '*')
-        res.writeHead(200)
-        res.end(markdown)
-        return
-      }
       if (op === 'config') {
         if (req.method !== 'GET') throw httpError(405, 'method not allowed')
-        sendJson(res, 200, { path: stateFile('gateway-config.json'), config: { adminToken, enabled: bizEnabled } })
+        sendJson(res, 200, {
+          path: stateFile('gateway-config.json'),
+          config: {
+            adminToken: '***', enabled: bizEnabled,
+            publicRelay: { enabled: publicRelay.enabled, port: publicRelay.port },
+            mcp: { enabled: mcp.enabled, token: '***' },
+            corsOrigins: [...CORS_ORIGINS], workspaceRoot,
+          },
+          note: '令牌不通过接口返回，请直接读配置文件（权限 0600）',
+        })
         return
       }
       if (op === 'setToken') {
@@ -1759,7 +1858,7 @@ function buildControlHandler(ctx) {
         const token = args && typeof args.token === 'string' && args.token.trim() ? args.token.trim() : null
         if (!token) throw httpError(400, 'token required')
         adminToken = token; persistConfig()
-        sendJson(res, 200, { ok: true, adminToken })
+        sendJson(res, 200, { ok: true, tokenSet: true })
         return
       }
       throw httpError(404, 'unknown control op')
@@ -1778,9 +1877,8 @@ export function apply(ctx) {
     try { mkdirSync(stateDir, { recursive: true }) } catch {}
     restore()
     restoreChannels()
-    if (publicRelay.enabled) {
-      try { startPublicRelay(publicRelay.port) } catch (err) { console.error('[rocky-gateway] public relay restore failed: ' + (err && err.message ? err.message : err)) }
-    }
+    // 对外监听不随重启自动恢复：暴露端口必须每次显式开启
+    publicRelay.enabled = false
     bindBridgeListener(ctx)
     if (mcp.enabled) {
       try { startMcp(ctx) } catch (err) { console.error('[rocky-gateway] mcp restore failed: ' + (err && err.message ? err.message : err)) }
