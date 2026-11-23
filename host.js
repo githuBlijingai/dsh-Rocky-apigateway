@@ -979,25 +979,46 @@ function mcpPublicStatus(origin) {
   }
 }
 
+// 热重载时模块实例会换新的，ctx 也可能不是同一个对象，所以把 MCP 路由的 disposer
+// 记在 globalThis 上：新实例启动前先把所有旧注册撤掉，避免旧处理器继续抢答。
+const MCP_DISPOSER_KEY = Symbol.for('rocky-gateway.mcp.disposers')
+function mcpDisposerSet() {
+  if (!globalThis[MCP_DISPOSER_KEY]) globalThis[MCP_DISPOSER_KEY] = new Set()
+  return globalThis[MCP_DISPOSER_KEY]
+}
+
+function disposeStaleMcpRoutes() {
+  const set = mcpDisposerSet()
+  for (const dispose of Array.from(set)) {
+    try { dispose() } catch {}
+    set.delete(dispose)
+  }
+  // 兼容早期版本只写在 ctx 上的那一个
+  if (lastCtx && typeof lastCtx.__rockyMcpDisposer === 'function') {
+    try { lastCtx.__rockyMcpDisposer() } catch {}
+    lastCtx.__rockyMcpDisposer = undefined
+  }
+}
+
 function startMcp(ctx) {
   if (mcp.server) return
   const webServer = ctx.get('webServer')
   if (!webServer) throw httpError(503, 'webServer unavailable')
   if (!mcp.token) mcp.token = 'mcp-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 10)
-  // 热重载后旧实例的注册可能还在；挂在 ctx 上的 disposer 跨重载保留，先清掉避免旧处理器抢先。
-  const prev = ctx.__rockyMcpDisposer
-  if (typeof prev === 'function') { try { prev() } catch {} }
+  disposeStaleMcpRoutes()
   mcp.server = webServer.register({ kind: 'prefix', path: MCP_PATH, handler: (req, res) => mcpHandler(ctx, req, res) })
+  mcpDisposerSet().add(mcp.server)
   ctx.__rockyMcpDisposer = mcp.server
   mcp.enabled = true
 }
 
 function stopMcp() {
-  if (lastCtx && typeof lastCtx.__rockyMcpDisposer === 'function') {
-    try { lastCtx.__rockyMcpDisposer() } catch {}
-    lastCtx.__rockyMcpDisposer = undefined
+  disposeStaleMcpRoutes()
+  if (mcp.server) {
+    try { mcp.server() } catch {}
+    mcpDisposerSet().delete(mcp.server)
+    mcp.server = null
   }
-  if (mcp.server) { try { mcp.server() } catch {} mcp.server = null }
   // 收掉所有在推的 SSE 流，否则热重载后旧流会悬空
   for (const stream of Array.from(mcp.streams)) mcpSseClose(stream)
   mcp.streams.clear()
@@ -1777,6 +1798,8 @@ export function apply(ctx) {
     ctx.effect(() => () => {
       try { ctlDisposer() } catch {}
       if (bizDisposer) { try { bizDisposer() } catch {} }
+      // 卸载插件时必须撤掉 MCP 与对外中继，否则热重载后旧路由会继续抢答新代码
+      try { stopMcp() } catch {}
       stopPublicRelay()
       pending.clear()
     })
