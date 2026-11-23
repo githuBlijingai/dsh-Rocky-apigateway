@@ -1,4 +1,4 @@
-// DSH API 网关 —— Client 端（fork：通道管理 + 使用说明）
+// DSH API 网关 —— Client 端（磐石网关 · 会话通道管理）
 // 左下角图标（sidebar.footer.action）+ 设置页（settings.section）
 window.__ModuleLoader__.load({
 	id: "rocky-gateway",
@@ -10,6 +10,184 @@ window.__ModuleLoader__.load({
 
 		const CTL = "/api/dsh/_gw";
 		const BIZ = "/api/dsh";
+		const h = react.createElement;
+
+		// ---------- 样式（注入一次，用 class 代替内联，方便统一色调与 hover） ----------
+		const STYLE_ID = "rocky-gateway-style";
+		const CSS = `
+.rg {
+  --rg-line: rgba(128,128,140,0.22);
+  --rg-line-2: rgba(128,128,140,0.42);
+  --rg-fill: rgba(128,128,140,0.07);
+  --rg-fill-2: rgba(128,128,140,0.13);
+  --rg-ink: inherit;
+  --rg-muted: rgba(150,152,162,0.95);
+  --rg-accent: #5b9cf6;
+  --rg-ok: #4fc47a;
+  --rg-warn: #d9a62e;
+  --rg-danger: #ee7f66;
+  color: var(--rg-ink);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.rg * { box-sizing: border-box; }
+.rg-hero {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 14px 16px; margin-bottom: 14px;
+  border: 1px solid var(--rg-line); border-radius: 12px;
+  background: linear-gradient(135deg, rgba(91,156,246,0.10), rgba(128,128,140,0.04));
+}
+.rg-hero-main { flex: 1 1 220px; min-width: 200px; }
+.rg-hero-title { font-size: 15px; font-weight: 650; letter-spacing: .2px; }
+.rg-hero-sub { font-size: 12px; color: var(--rg-muted); margin-top: 2px; }
+.rg-hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rg-stats { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.rg-stat {
+  flex: 1 1 110px; min-width: 100px;
+  padding: 9px 12px; border-radius: 10px;
+  border: 1px solid var(--rg-line); background: var(--rg-fill);
+}
+.rg-stat-k { font-size: 11px; color: var(--rg-muted); letter-spacing: .3px; }
+.rg-stat-v { font-size: 15px; font-weight: 650; margin-top: 2px; }
+.rg-card {
+  border: 1px solid var(--rg-line); border-radius: 12px;
+  margin-bottom: 12px; overflow: hidden; background: var(--rg-fill);
+}
+.rg-card-h {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 11px 14px; border-bottom: 1px solid var(--rg-line);
+  background: rgba(128,128,140,0.05);
+}
+.rg-card-t { font-size: 13px; font-weight: 650; }
+.rg-card-hint { font-size: 11.5px; color: var(--rg-muted); flex: 1 1 160px; }
+.rg-card-b { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.rg-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rg-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+  border: 1px solid var(--rg-line-2); color: var(--rg-muted);
+  background: transparent; white-space: nowrap;
+}
+.rg-pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.rg-pill.ok { color: var(--rg-ok); border-color: rgba(79,196,122,0.5); background: rgba(79,196,122,0.10); }
+.rg-pill.warn { color: var(--rg-warn); border-color: rgba(217,166,46,0.5); background: rgba(217,166,46,0.10); }
+.rg-pill.off { color: var(--rg-muted); }
+.rg-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 5px 12px; border-radius: 8px; cursor: pointer; font-size: 12.5px;
+  border: 1px solid var(--rg-line-2); background: var(--rg-fill-2); color: var(--rg-ink);
+  transition: background .15s ease, border-color .15s ease, transform .05s ease;
+  font-family: inherit; white-space: nowrap;
+}
+.rg-btn:hover { background: rgba(128,128,140,0.22); border-color: rgba(128,128,140,0.55); }
+.rg-btn:active { transform: translateY(1px); }
+.rg-btn:disabled { opacity: .5; cursor: not-allowed; }
+.rg-btn.primary { color: #fff; background: #3f7fd6; border-color: #3f7fd6; }
+.rg-btn.primary:hover { background: #4b8be3; border-color: #4b8be3; }
+.rg-btn.ok { color: #fff; background: #2f9a5c; border-color: #2f9a5c; }
+.rg-btn.ok:hover { background: #35a865; border-color: #35a865; }
+.rg-btn.warn { color: #3a2a05; background: #d9a62e; border-color: #d9a62e; }
+.rg-btn.warn:hover { background: #e5b23d; border-color: #e5b23d; }
+.rg-btn.danger { color: #fff; background: #c9563f; border-color: #c9563f; }
+.rg-btn.danger:hover { background: #d76148; border-color: #d76148; }
+.rg-btn.ghost { background: transparent; }
+.rg-btn.sm { padding: 3px 9px; font-size: 11.5px; border-radius: 7px; }
+.rg-input, .rg-textarea, .rg-select {
+  width: 100%; padding: 7px 10px; border-radius: 8px; font-size: 12.5px;
+  border: 1px solid var(--rg-line-2); background: rgba(128,128,140,0.10);
+  color: var(--rg-ink); font-family: inherit; outline: none;
+  transition: border-color .15s ease, background .15s ease;
+}
+.rg-input:focus, .rg-textarea:focus, .rg-select:focus {
+  border-color: var(--rg-accent); background: rgba(91,156,246,0.08);
+}
+.rg-textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.6; }
+.rg-select { width: auto; min-width: 140px; cursor: pointer; }
+.rg-label { font-size: 11.5px; color: var(--rg-muted); margin-bottom: -4px; }
+.rg-note { font-size: 11.5px; color: var(--rg-muted); }
+.rg-note.warn { color: var(--rg-warn); }
+.rg-note.bad { color: var(--rg-danger); }
+.rg-pre {
+  margin: 0; padding: 10px 12px; border-radius: 9px;
+  border: 1px solid var(--rg-line); background: rgba(0,0,0,0.16);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-all;
+  max-height: 300px; overflow: auto;
+}
+.rg-pre.accent { border-color: rgba(91,156,246,0.35); background: rgba(91,156,246,0.07); }
+.rg-pre.warn { border-color: rgba(217,166,46,0.4); background: rgba(217,166,46,0.07); }
+.rg-code-inline {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  color: var(--rg-accent); word-break: break-all;
+}
+.rg-list { display: flex; flex-direction: column; gap: 9px; }
+.rg-ch {
+  border: 1px solid var(--rg-line); border-radius: 10px; padding: 11px 13px;
+  background: rgba(128,128,140,0.05); display: flex; flex-direction: column; gap: 7px;
+}
+.rg-ch-h { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.rg-ch-name { font-size: 13px; font-weight: 650; }
+.rg-ch-meta { font-size: 11.5px; color: var(--rg-muted); }
+.rg-empty {
+  padding: 18px 14px; text-align: center; border: 1px dashed var(--rg-line-2);
+  border-radius: 10px; color: var(--rg-muted); font-size: 12.5px;
+}
+.rg-applied {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px; font-size: 11.5px;
+  background: rgba(79,196,122,0.12); border: 1px solid rgba(79,196,122,0.45); color: var(--rg-ok);
+}
+.rg-divider { border: none; border-top: 1px solid var(--rg-line); margin: 4px 0; }
+.rg-icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--rg-line-2); background: transparent; color: var(--rg-muted);
+  transition: all .15s ease;
+}
+.rg-icon-btn:hover { background: var(--rg-fill-2); color: var(--rg-ink); }
+.rg-icon-btn.on { color: var(--rg-ok); border-color: rgba(79,196,122,0.55); background: rgba(79,196,122,0.12); box-shadow: 0 0 0 3px rgba(79,196,122,0.08); }
+`;
+		function ensureStyles() {
+			try {
+				if (typeof document === "undefined") return;
+				if (document.getElementById(STYLE_ID)) return;
+				const tag = document.createElement("style");
+				tag.id = STYLE_ID;
+				tag.textContent = CSS;
+				(document.head || document.documentElement).appendChild(tag);
+			} catch (e) {}
+		}
+		ensureStyles();
+
+		// ---------- 共享组件 ----------
+		function Btn(props) {
+			const kind = props.kind || "";
+			const cls = "rg-btn" + (kind ? " " + kind : "") + (props.sm ? " sm" : "");
+			return h("button", { type: "button", className: cls, onClick: props.onClick, disabled: props.disabled, title: props.title }, props.children);
+		}
+		function Card(props) {
+			return h("section", { className: "rg-card" }, [
+				h("div", { className: "rg-card-h", key: "h" }, [
+					h("span", { className: "rg-card-t", key: "t" }, props.title),
+					props.hint ? h("span", { className: "rg-card-hint", key: "i" }, props.hint) : null,
+					props.actions ? h("div", { className: "rg-row", key: "a" }, props.actions) : null,
+				]),
+				h("div", { className: "rg-card-b", key: "b" }, props.children),
+			]);
+		}
+		function Pill(props) {
+			const cls = "rg-pill " + (props.tone || "off");
+			return h("span", { className: cls }, [h("span", { className: "dot", key: "d" }), h("span", { key: "t" }, props.children)]);
+		}
+		function Field(props) {
+			return h("div", { className: "rg-row" }, [
+				props.label ? h("div", { className: "rg-label", key: "l", style: { flexBasis: "100%" } }, props.label) : null,
+				props.children,
+			]);
+		}
+		function Pre(props) {
+			return h("pre", { className: "rg-pre" + (props.tone ? " " + props.tone : "") }, props.text);
+		}
 
 		// 管理 token 不再由 status 下发，放浏览器本地；首次从配置文件里抄一次
 		let cachedToken = null;
@@ -53,41 +231,12 @@ window.__ModuleLoader__.load({
 			return [status, refresh];
 		}
 
-		const S = {
-			muted: { color: "rgba(150,150,160,0.9)", fontSize: "12px" },
-			mono: { fontFamily: "monospace", fontSize: "12px" },
-			btn: (color) => ({
-				padding: "4px 10px",
-				borderRadius: "6px",
-				border: "1px solid " + color,
-				background: "transparent",
-				color: color,
-				cursor: "pointer",
-				fontSize: "12px",
-				marginRight: "6px",
-			}),
-			card: {
-				border: "1px solid rgba(128,128,128,0.25)",
-				borderRadius: "8px",
-				padding: "10px 12px",
-				marginBottom: "8px",
-				background: "rgba(128,128,128,0.05)",
-			},
-			input: {
-				width: "100%",
-				boxSizing: "border-box",
-				padding: "5px 8px",
-				borderRadius: "6px",
-				border: "1px solid rgba(128,128,128,0.4)",
-				background: "rgba(128,128,128,0.08)",
-				color: "inherit",
-				fontSize: "13px",
-				fontFamily: "monospace",
-			},
+		const copyText = (text) => {
+			try { navigator.clipboard.writeText(text); return true; } catch (e) { return false; }
 		};
 
 		// ---- 左下角图标 ----
-		function GatewayIcon(props) {
+		function GatewayIcon() {
 			const [status, refresh] = useGatewayStatus();
 			const enabled = !!(status && status.enabled);
 			const onClick = async () => {
@@ -98,18 +247,12 @@ window.__ModuleLoader__.load({
 					console.error("[rocky-gateway] toggle:", e.message);
 				}
 			};
-			const title = enabled ? "磐石网关已启用 - 点击停用" : "磐石网关已停用 - 点击启用";
-			return react.createElement("button", {
-				onClick, title,
-				style: {
-					display: "flex", alignItems: "center", justifyContent: "center",
-					width: "28px", height: "28px", borderRadius: "6px",
-					border: "1px solid " + (enabled ? "rgba(80,200,120,0.6)" : "rgba(128,128,128,0.35)"),
-					background: enabled ? "rgba(80,200,120,0.15)" : "transparent",
-					color: enabled ? "#4fc47a" : "rgba(160,160,160,0.8)",
-					cursor: "pointer", fontSize: "14px", lineHeight: "1",
-				},
-			}, enabled ? "\u2714" : "\u2716");
+			return h("button", {
+				type: "button",
+				onClick,
+				title: enabled ? "磐石网关已启用 - 点击停用" : "磐石网关已停用 - 点击启用",
+				className: "rg-icon-btn" + (enabled ? " on" : ""),
+			}, enabled ? "\u25c6" : "\u25c7");
 		}
 
 		// ---- 通道管理 ----
@@ -123,20 +266,13 @@ window.__ModuleLoader__.load({
 			const [copied, setCopied] = react.useState("");
 			const [help, setHelp] = react.useState(false);
 
-			const ensureToken = react.useCallback(async () => {}, []);
 			const load = react.useCallback(() => {
-				ensureToken()
-					.then(() => biz("/channels"))
-					.then(setChannels)
-					.catch((e) => setError(e.message));
-			}, [ensureToken]);
+				biz("/channels").then(setChannels).catch((e) => setError(e.message));
+			}, []);
 			react.useEffect(() => {
 				load();
-				ensureToken()
-					.then(() => biz("/targets"))
-					.then(setTargets)
-					.catch((e) => setError(e.message));
-			}, [load, ensureToken]);
+				biz("/targets").then(setTargets).catch((e) => setError(e.message));
+			}, [load]);
 
 			const options = formType === "bot" ? targets.bots : targets.groups;
 
@@ -156,53 +292,16 @@ window.__ModuleLoader__.load({
 				try { await biz("/channels/" + id, "DELETE"); load(); } catch (e) { setError(e.message); }
 			};
 			const copy = (text, tag) => {
-				try {
-					navigator.clipboard.writeText(text);
-					setCopied(tag);
-					setTimeout(() => setCopied(""), 1500);
-				} catch (e) { setError("复制失败，请手动选择文本"); }
+				if (copyText(text)) { setCopied(tag); setTimeout(() => setCopied(""), 1500); }
+				else setError("复制失败，请手动选择文本");
 			};
 
 			const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:37901";
-			const apiBase = relayBase || (origin + "/api/dsh")
-			const endpointOf = (c) => apiBase + "/ch/" + c.id + "/messages"
+			const apiBase = relayBase || (origin + "/api/dsh");
+			const endpointOf = (c) => apiBase + "/ch/" + c.id + "/messages";
 
-			const row = (children, mb) => react.createElement("div", { style: { marginBottom: (mb || 10) + "px" } }, children);
-			const label = (t) => react.createElement("div", { style: Object.assign({ marginBottom: "4px" }, S.muted) }, t);
-
-			const select = (value, onChange, items, placeholder) => react.createElement("select", {
-				value,
-				onChange: (e) => onChange(e.target.value),
-				style: Object.assign({}, S.input, { padding: "6px 8px" }),
-			}, [
-				react.createElement("option", { key: "", value: "" }, placeholder || "请选择…"),
-				...items.map((it) => react.createElement("option", { key: it.id, value: it.name }, it.name + (it.kind === "group" ? "（群聊）" : ""))),
-			]);
-
-			const channelCards = channels.map((c) => react.createElement("div", { key: c.id, style: S.card }, [
-				react.createElement("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline" } }, [
-					react.createElement("div", { style: { fontSize: "13px", fontWeight: 600 } }, c.name),
-					react.createElement("div", { style: S.muted }, (c.type === "group" ? "群聊" : "Bot") + " → " + c.targetName),
-				]),
-				row(react.createElement("div", { style: Object.assign({}, S.mono, { wordBreak: "break-all", color: "rgba(120,170,240,0.95)" }) }, endpointOf(c))),
-				row(react.createElement("div", { style: Object.assign({}, S.mono, { wordBreak: "break-all" }) }, "Token: " + c.token)),
-				react.createElement("div", null, [
-					react.createElement("button", { key: "c", style: S.btn("#6ca4f0"), onClick: () => copy(endpointOf(c) + "\n" + c.token, c.id + "u") }, copied === c.id + "u" ? "已复制" : "复制 URL"),
-					react.createElement("button", { key: "t", style: S.btn("#6ca4f0"), onClick: () => copy(c.token, c.id + "t") }, copied === c.id + "t" ? "已复制" : "复制 Token"),
-					react.createElement("button", { key: "r", style: S.btn("#c9a227"), onClick: () => rotate(c.id) }, "换 Token"),
-					react.createElement("button", { key: "d", style: S.btn("#f08a6a"), onClick: () => del(c.id) }, "删除"),
-				]),
-			]));
-
-			const helpBlock = help ? react.createElement("div", {
-				style: {
-					marginTop: "6px", padding: "10px 12px", borderRadius: "8px",
-					background: "rgba(128,128,128,0.06)", border: "1px solid rgba(128,128,128,0.2)",
-					fontSize: "12px", lineHeight: "1.7", whiteSpace: "pre-wrap",
-					fontFamily: "monospace",
-				},
-			}, [
-				"【三类凭证，别混用】\n磐石网关 Rocky Gateway",
+			const helpText = [
+				"【三类凭证，别混用】磐石网关 Rocky Gateway",
 				"",
 				"1) 管理 Token（admin token）",
 				"   管的是「网关」本身：启停服务、管用户和工作区、建删通道、换通道 Token、",
@@ -210,7 +309,7 @@ window.__ModuleLoader__.load({
 				"   想和 Chief 对话：先给 Chief 建一条 Bot 通道，再用通道 URL + 通道 Token。",
 				"",
 				"2) 用户 apiKey",
-				"   业务系统身份：提交任务、读写记忆、列模型、看会话总览和通道列表（含 token）。",
+				"   业务系统身份：提交任务、读写记忆、列模型、看会话总览和通道列表（token 已遮蔽）。",
 				"   不能建、删通道，也不能换 token。",
 				"",
 				"3) 通道 Token（chk-…）",
@@ -230,45 +329,60 @@ window.__ModuleLoader__.load({
 				"curl -G '" + origin + "/api/dsh/ch/<通道id>/history' \\",
 				"  -H 'x-api-key: <通道token>' --data-urlencode 'limit=50'",
 				"",
-				"【返回结构】",
-				"{\"channel\":\"ch-xxx\",\"type\":\"bot|group\",\"messages\":[",
-				"  {\"id\":\"...\",\"ts\":1794986498737,\"from\":\"user|bot\",\"who\":\"网关桥\",\"text\":\"...\"}",
-				"]}",
-				"",
 				"【说明】",
 				"· Bot 通道：消息直接注入该 Bot 的对话，Bot 的回复会出现在 messages 里",
 				"· 群聊通道：消息作为用户发言发到群里，成员回复按发送人记录（who 字段）",
 				"· 每个通道独立 token，泄露只影响这一条通道，可随时换 Token",
 				"· 停用业务端点后所有通道一起失效",
-			].join("\n")) : null;
+			].join("\n");
 
-			return react.createElement("div", null, [
-				row(react.createElement("div", { key: "h", style: { fontSize: "14px", fontWeight: 600 } }, "会话通道")),
-				relayBase ? row(react.createElement("div", { style: { fontSize: "12px", color: "#c9a227" } }, "以下地址已切换为对外地址：" + relayBase)) : null,
-				row(react.createElement("div", { style: Object.assign({ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }) }, [
-					react.createElement("select", {
-						key: "type", value: formType,
+			const cards = channels.map((c) => h("div", { key: c.id, className: "rg-ch" }, [
+				h("div", { className: "rg-ch-h", key: "h" }, [
+					h("span", { className: "rg-ch-name", key: "n" }, c.name),
+					h("span", { className: "rg-ch-meta", key: "m" }, (c.type === "group" ? "群聊" : "Bot") + " · " + c.targetName),
+				]),
+				h("div", { key: "u" }, h("span", { className: "rg-code-inline" }, endpointOf(c))),
+				h("div", { key: "t" }, h("span", { className: "rg-note" }, "Token："), h("span", { className: "rg-code-inline" }, c.token || "（仅管理员可见）")),
+				h("div", { className: "rg-row", key: "a" }, [
+					h(Btn, { key: "c", sm: true, onClick: () => copy(endpointOf(c) + "\n" + c.token, c.id + "u") }, copied === c.id + "u" ? "已复制" : "复制 URL"),
+					h(Btn, { key: "t", sm: true, onClick: () => copy(c.token, c.id + "t") }, copied === c.id + "t" ? "已复制" : "复制 Token"),
+					h(Btn, { key: "r", sm: true, kind: "warn", onClick: () => rotate(c.id) }, "换 Token"),
+					h(Btn, { key: "d", sm: true, kind: "danger", onClick: () => del(c.id) }, "删除"),
+				]),
+			]));
+
+			return h(Card, {
+				title: "会话通道",
+				hint: relayBase ? "地址已切换为对外地址" : "每条通道一套 URL + Token",
+				actions: [h(Btn, { key: "h", sm: true, kind: "ghost", onClick: () => setHelp(!help) }, help ? "收起说明" : "使用说明")],
+			}, [
+				relayBase ? h("div", { className: "rg-applied", key: "rb" }, "对外地址：" + relayBase) : null,
+				h("div", { className: "rg-row", key: "form" }, [
+					h("select", {
+						key: "ty", className: "rg-select", value: formType,
 						onChange: (e) => { setFormType(e.target.value); setFormTarget(""); },
-						style: Object.assign({}, S.input, { width: "90px", padding: "6px 8px" }),
 					}, [
-						react.createElement("option", { key: "b", value: "bot" }, "Bot"),
-						react.createElement("option", { key: "g", value: "group" }, "群聊"),
+						h("option", { key: "b", value: "bot" }, "Bot"),
+						h("option", { key: "g", value: "group" }, "群聊"),
 					]),
-					react.createElement("div", { key: "t", style: { minWidth: "150px", flex: "0 0 auto" } },
-						select(formTarget, setFormTarget, options.map((o) => Object.assign({}, o, { kind: formType })), "选择目标…")),
-					react.createElement("input", {
-						key: "n", value: formName, placeholder: "通道名称（可选）",
-						onChange: (e) => setFormName(e.target.value),
-						style: Object.assign({}, S.input, { width: "160px", fontFamily: "inherit" }),
+					h("select", {
+						key: "ta", className: "rg-select", value: formTarget,
+						onChange: (e) => setFormTarget(e.target.value),
+					}, [
+						h("option", { key: "", value: "" }, "选择目标…"),
+						...options.map((it) => h("option", { key: it.id, value: it.name }, it.name)),
+					]),
+					h("input", {
+						key: "n", className: "rg-input", value: formName, placeholder: "通道名称（可选）",
+						onChange: (e) => setFormName(e.target.value), style: { width: "170px" },
 					}),
-					react.createElement("button", { key: "c", style: S.btn("#4fc47a"), onClick: create }, "+ 新建通道"),
-				])),
-				error ? row(react.createElement("div", { style: { color: "#f08a6a", fontSize: "12px" } }, error), 8) : null,
+					h(Btn, { key: "c", kind: "ok", onClick: create }, "+ 新建通道"),
+				]),
+				error ? h("div", { className: "rg-note bad", key: "err" }, error) : null,
 				channels.length === 0
-					? row(react.createElement("div", { style: S.muted }, "还没有通道。选一个 Bot 或群聊，点「新建通道」。"))
-					: react.createElement("div", null, channelCards),
-				row(react.createElement("button", { style: S.btn("#6ca4f0"), onClick: () => setHelp(!help) }, help ? "收起使用说明" : "使用说明"), 4),
-				helpBlock,
+					? h("div", { className: "rg-empty", key: "empty" }, "还没有通道。选一个 Bot 或群聊，点「新建通道」。")
+					: h("div", { className: "rg-list", key: "list" }, cards),
+				help ? h(Pre, { key: "help", text: helpText }) : null,
 			]);
 		}
 
@@ -301,7 +415,6 @@ window.__ModuleLoader__.load({
 				}).catch(() => {});
 			}, []);
 			react.useEffect(() => { loadPub() }, [loadPub]);
-			// 未认证时用公开摘要兜底显示
 			react.useEffect(() => {
 				if (status && status.public) {
 					setPub((prev) => prev || status.public);
@@ -340,7 +453,7 @@ window.__ModuleLoader__.load({
 				} catch (e) { setError("MCP: " + e.message); }
 			};
 			const copyMcp = (text, tag) => {
-				try { navigator.clipboard.writeText(text); setMcpCopied(tag); setTimeout(() => setMcpCopied(""), 1500); } catch (e) {}
+				if (copyText(text)) { setMcpCopied(tag); setTimeout(() => setMcpCopied(""), 1500); }
 			};
 
 			const togglePub = async () => {
@@ -439,201 +552,149 @@ window.__ModuleLoader__.load({
 				} catch (e) { setError(e.message); }
 			};
 
-			const row = (children, mb) => react.createElement("div", { style: { marginBottom: (mb || 14) + "px" } }, children);
-			const label = (text) => react.createElement("div", { style: Object.assign({ marginBottom: "4px" }, S.muted) }, text);
+			const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:37901";
+			const publicBase = pub && pub.enabled && pub.addresses && pub.addresses.length
+				? pub.addresses[0].replace(/\/api\/dsh$/, "")
+				: null;
+			const mcpUrl = publicBase ? publicBase + "/api/dsh/mcp" : ((mcpInfo && mcpInfo.url) || origin + "/api/dsh/mcp");
 
-			return react.createElement("div", null, [
-				row(react.createElement("div", { style: { fontSize: "14px", fontWeight: 600, marginBottom: "6px" } }, "磐石网关")),
-				row(react.createElement("div", null, [
-					react.createElement("span", { style: { color: enabled ? "#4fc47a" : "rgba(160,160,160,0.8)", fontWeight: 600, fontSize: "13px" } },
-						enabled ? "\u2705 已启用" : "\u26aa 已停用"),
-					react.createElement("span", { style: Object.assign({ marginLeft: "10px" }, S.muted) },
-						"用户数: " + (status ? status.users : "-") + "  工作区数: " + (status ? status.workspaces : "-")),
-				])),
-				row(react.createElement("div", null, [
-					react.createElement("button", {
-						onClick: toggle,
-						style: Object.assign({}, S.btn(enabled ? "#f08a6a" : "#4fc47a"), { padding: "5px 14px", fontSize: "13px" }),
-					}, enabled ? "停用服务" : "启用服务"),
-					error ? react.createElement("span", { style: { color: "#f08a6a", fontSize: "12px" } }, error) : null,
-				])),
-				row(react.createElement("div", null, [
-					label("管理 Token（不再由接口下发，从配置文件里抄一次；请求头 x-api-key 或 Authorization: Bearer）"),
-					react.createElement("input", {
-						type: "password", value: token,
-						onChange: (e) => setToken(e.target.value),
-						placeholder: "dsh-admin-…",
-						style: S.input,
-					}),
-					react.createElement("button", {
-						onClick: saveToken,
-						style: Object.assign({}, S.btn("#6ca4f0"), { marginTop: "8px", padding: "5px 14px", fontSize: "13px" }),
-					}, saved ? "已保存" : "保存到浏览器"),
-					react.createElement("button", {
-						onClick: rotateToken,
-						style: Object.assign({}, S.btn("#c9a227"), { marginTop: "8px", marginLeft: "8px", padding: "5px 14px", fontSize: "13px" }),
-					}, "设为服务端 Token"),
-					status && status.tokenFile ? react.createElement("div", {
-						style: Object.assign({ marginTop: "6px", fontSize: "12px" }, S.muted),
-					}, "Token 文件：" + status.tokenFile + "（权限 0600）") : null,
-					status && status.adminAuthed === false ? react.createElement("div", {
-						style: { marginTop: "4px", fontSize: "12px", color: "#f0a06a" },
-					}, "未认证：开关、通道、MCP 等操作需要上面的管理 Token") : null,
-				])),
-				row(react.createElement("div", null, [
-					label("更换管理 Token（随机生成并写入服务端，只显示这一次）"),
-					react.createElement("button", {
-						onClick: generateToken,
-						style: Object.assign({}, S.btn("#c9a227"), { padding: "5px 14px", fontSize: "13px" }),
-					}, "生成并启用新 Token"),
-					newTokenView ? react.createElement("div", {
-						style: {
-							marginTop: "8px", padding: "8px 10px", borderRadius: "8px", fontFamily: "monospace", fontSize: "12px",
-							background: "rgba(200,160,40,0.10)", border: "1px solid rgba(200,160,40,0.45)", wordBreak: "break-all", whiteSpace: "pre-wrap",
-						},
-					}, "新 Token（已保存到浏览器，请另存）：\n" + newTokenView) : null,
-				])),
-				row(react.createElement("div", null, [
-					label("CORS 白名单（每行一个 Origin，如 https://ops.example.com；留空=只允许同源）"),
-					react.createElement("textarea", {
-						value: corsText,
+			return h("div", { className: "rg" }, [
+				// 头部
+				h("div", { className: "rg-hero", key: "hero" }, [
+					h("div", { className: "rg-hero-main", key: "m" }, [
+						h("div", { className: "rg-hero-title", key: "t" }, "磐石网关"),
+						h("div", { className: "rg-hero-sub", key: "s" }, "Rocky Gateway · 会话通道 / 开放接口 / MCP"),
+					]),
+					h("div", { className: "rg-hero-actions", key: "a" }, [
+						h(Pill, { key: "p", tone: enabled ? "ok" : "off" }, enabled ? "服务已启用" : "服务已停用"),
+						h(Btn, { key: "b", kind: enabled ? "danger" : "ok", onClick: toggle }, enabled ? "停用服务" : "启用服务"),
+					]),
+				]),
+				error ? h("div", { className: "rg-note bad", key: "err", style: { marginBottom: "10px" } }, error) : null,
+
+				// 概览
+				h("div", { className: "rg-stats", key: "stats" }, [
+					h("div", { className: "rg-stat", key: "u" }, [h("div", { className: "rg-stat-k", key: "k" }, "用户"), h("div", { className: "rg-stat-v", key: "v" }, String(status ? status.users : "-"))]),
+					h("div", { className: "rg-stat", key: "w" }, [h("div", { className: "rg-stat-k", key: "k" }, "工作区"), h("div", { className: "rg-stat-v", key: "v" }, String(status ? status.workspaces : "-"))]),
+					h("div", { className: "rg-stat", key: "r" }, [h("div", { className: "rg-stat-k", key: "k" }, "对外监听"), h("div", { className: "rg-stat-v", key: "v" }, pub && pub.enabled ? "0.0.0.0:" + pub.port : "仅本机")]),
+					h("div", { className: "rg-stat", key: "m" }, [h("div", { className: "rg-stat-k", key: "k" }, "MCP"), h("div", { className: "rg-stat-v", key: "v" }, mcpInfo && mcpInfo.enabled ? (mcpInfo.tools ? mcpInfo.tools.length : 0) + " 个工具" : "未开启")]),
+				]),
+
+				// 管理 token
+				h(Card, { key: "token", title: "管理 Token", hint: "网关本身的管理凭证，不对应任何会话" }, [
+					h("div", { className: "rg-row", key: "row" }, [
+						h("input", {
+							key: "i", type: "password", value: token, className: "rg-input",
+							onChange: (e) => setToken(e.target.value), placeholder: "dsh-admin-…",
+							style: { flex: "1 1 240px" },
+						}),
+						h(Btn, { key: "s", kind: "primary", onClick: saveToken }, saved ? "已保存" : "保存到浏览器"),
+						h(Btn, { key: "r", onClick: rotateToken }, "设为服务端 Token"),
+						h(Btn, { key: "g", kind: "warn", onClick: generateToken }, "生成并启用新 Token"),
+					]),
+					status && status.tokenFile ? h("div", { className: "rg-note", key: "f" }, "Token 文件：" + status.tokenFile + "（权限 0600，接口不再下发）") : null,
+					status && status.adminAuthed === false ? h("div", { className: "rg-note warn", key: "w" }, "当前未认证：通道、白名单、MCP 等操作需要上面的管理 Token") : null,
+					newTokenView ? h(Pre, { key: "nv", tone: "warn", text: "新 Token（已保存到浏览器，请另存；不会再显示）\n\n" + newTokenView }) : null,
+				]),
+
+				// 白名单
+				h(Card, { key: "sec", title: "安全与白名单", hint: "改完立即生效并写入配置文件" }, [
+					h("div", { className: "rg-label", key: "l1" }, "CORS 白名单 · 每行一个 Origin，留空 = 只允许同源"),
+					h("textarea", {
+						key: "cors", className: "rg-textarea", rows: 3, value: corsText,
 						onChange: (e) => setCorsText(e.target.value),
-						rows: 3,
 						placeholder: "https://ops.example.com",
-						style: Object.assign({}, S.input, { minHeight: "64px", resize: "vertical" }),
 					}),
-				])),
-				row(react.createElement("div", null, [
-					label("对外监听放行路径（每行一个，必须以 /api/dsh/ 开头；/_gw 永远不放行）"),
-					react.createElement("textarea", {
-						value: allowText,
+					h("div", { className: "rg-label", key: "l2" }, "对外监听放行路径 · 每行一个，必须以 /api/dsh/ 开头，/_gw 永远不放行"),
+					h("textarea", {
+						key: "allow", className: "rg-textarea", rows: 5, value: allowText,
 						onChange: (e) => setAllowText(e.target.value),
-						rows: 5,
 						placeholder: "/api/dsh/ch/",
-						style: Object.assign({}, S.input, { minHeight: "96px", resize: "vertical", fontFamily: "monospace", fontSize: "12px" }),
 					}),
-					react.createElement("button", {
-						onClick: saveSecurity,
-						style: Object.assign({}, S.btn("#6ca4f0"), { marginTop: "8px", padding: "5px 14px", fontSize: "13px" }),
-					}, secSaved ? "已保存" : "保存白名单"),
-					react.createElement("button", {
-						onClick: resetAllow,
-						style: Object.assign({}, S.btn("#9a9a9a"), { marginTop: "8px", marginLeft: "8px", padding: "5px 14px", fontSize: "13px" }),
-					}, "恢复默认放行"),
-				])),
-				row(react.createElement("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, [
-					react.createElement("span", { key: "l", style: Object.assign({}, S.muted, { fontSize: "13px" }) }, "对外监听"),
-					react.createElement("input", {
-						key: "p", type: "number", min: 1, max: 65535, value: pubPort,
-						onChange: (e) => setPubPort(e.target.value),
-						style: Object.assign({}, S.input, { width: "90px", padding: "4px 8px", fontFamily: "inherit" }),
-					}),
-					react.createElement("button", {
-						key: "t", onClick: togglePub,
-						style: Object.assign({}, S.btn(pub && pub.enabled ? "#f08a6a" : "#4fc47a"), { padding: "5px 14px", fontSize: "13px" }),
-					}, pub && pub.enabled ? "关闭对外" : "开启对外"),
-					react.createElement("span", {
-						key: "s",
-						style: { fontSize: "12px", color: pub && pub.enabled ? "#4fc47a" : "rgba(160,160,160,0.8)" },
-					}, pub && pub.enabled ? "● 0.0.0.0:" + pub.port + " 已监听" : "○ 仅本机"),
-				])),
-				pub && pub.enabled ? row(react.createElement("div", {
-					style: {
-						padding: "8px 10px", borderRadius: "8px", fontFamily: "monospace", fontSize: "12px",
-						background: "rgba(240,180,90,0.08)", border: "1px solid rgba(240,180,90,0.35)",
-						wordBreak: "break-all", whiteSpace: "pre-wrap",
-					},
-				}, [
-					"外部机器可用地址：",
-					...(pub.addresses && pub.addresses.length ? pub.addresses.map((a) => "  " + a) : ["  （未检测到非回环网卡地址）"]),
-					"",
-					"只转发 /api/dsh/*，其他路径一律 403；需要 token 才能调用。",
-					"命中次数：" + (pub.hits || 0),
-					"⚠ 明文 HTTP 传 token，跨网段建议再加 TLS 反代与 IP 白名单。",
-				].join("\n"))) : null,
-				row(react.createElement("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, [
-					react.createElement("span", { key: "l", style: Object.assign({}, S.muted, { fontSize: "13px" }) }, "MCP 服务"),
-					react.createElement("button", {
-						key: "t", onClick: toggleMcp,
-						style: Object.assign({}, S.btn(mcpInfo && mcpInfo.enabled ? "#f08a6a" : "#4fc47a"), { padding: "5px 14px", fontSize: "13px" }),
-					}, mcpInfo && mcpInfo.enabled ? "关闭 MCP" : "开启 MCP"),
-					mcpInfo && mcpInfo.enabled ? react.createElement("button", {
-						key: "r", onClick: rotateMcp,
-						style: Object.assign({}, S.btn("#c9a227"), { padding: "5px 10px", fontSize: "12px" }),
-					}, "换 Token") : null,
-					react.createElement("span", {
-						key: "s",
-						style: { fontSize: "12px", color: mcpInfo && mcpInfo.enabled ? "#4fc47a" : "rgba(160,160,160,0.8)" },
-					}, mcpInfo && mcpInfo.enabled ? "● 已开启（" + (mcpInfo.tools ? mcpInfo.tools.length : 0) + " 个工具）" : "○ 未开启"),
-				])),
-				mcpInfo && mcpInfo.enabled ? row(react.createElement("div", {
-					style: {
-						padding: "8px 10px", borderRadius: "8px", fontFamily: "monospace", fontSize: "12px",
-						background: "rgba(110,170,240,0.08)", border: "1px solid rgba(110,170,240,0.35)",
-						wordBreak: "break-all", whiteSpace: "pre-wrap",
-					},
-				}, [
-					"地址：" + (pub && pub.enabled && pub.addresses && pub.addresses.length
-						? pub.addresses[0].replace(/\/api\/dsh$/, "") + "/api/dsh/mcp"
-						: mcpInfo.url),
-					"Token：" + mcpInfo.token,
-					"鉴权：请求头 x-api-key 或 Authorization: Bearer <token>",
-					"传输：POST 回 JSON（默认）或 SSE（带 Accept: text/event-stream）；GET 开事件流，兼容旧版 HTTP+SSE",
-					"",
-					"工具：" + (mcpInfo.tools || []).join(", "),
-					"",
-					"用法示例（POST JSON-RPC）：",
-					'curl -X POST <地址> -H "x-api-key: <token>" -H "Content-Type: application/json" \\',
-					'  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_chats","arguments":{}}}\'',
-					"",
-					"流式回包示例（加一行 Accept 即可）：",
-					'curl -N -X POST <地址> -H "x-api-key: <token>" -H "Accept: text/event-stream" \\',
-					'  -H "Content-Type: application/json" \\',
-					'  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\'',
-					"",
-					"客户端配置（Claude Desktop / 任意 MCP 客户端）：",
-					'{"type":"http","url":"<地址>","headers":{"x-api-key":"<token>"}}',
-				].join("\n"))) : null,
-				row(react.createElement("div", null, [
-					react.createElement("button", {
-						key: "cfg", onClick: openConfig,
-						style: Object.assign({}, S.btn("#c9a227"), { padding: "5px 14px", fontSize: "13px" }),
-					}, configView ? "收起配置文件" : "打开配置文件"),
-					react.createElement("button", {
-						key: "doc", onClick: downloadDoc,
-						style: Object.assign({}, S.btn("#6ca4f0"), { padding: "5px 14px", fontSize: "13px" }),
-					}, docState || "下载使用说明"),
-				])),
-				configView ? row(react.createElement("div", {
-					style: {
-						padding: "10px 12px", borderRadius: "8px",
-						background: "rgba(128,128,128,0.06)", border: "1px solid rgba(128,128,128,0.2)",
-						fontFamily: "monospace", fontSize: "12px", whiteSpace: "pre-wrap", wordBreak: "break-all",
-					},
-				}, [
-					"路径：" + configView.path,
-					"",
-					JSON.stringify(configView.config, null, 2),
-				].join("\n"))) : null,
-				row(react.createElement("div", { style: Object.assign({ lineHeight: "1.6" }, S.muted) },
-					"控制端点: " + origin + "/api/dsh/_gw · 业务端点: " + origin + "/api/dsh；启用后可用 /task、/channels、/ch/<通道>/messages 等。")),
-				react.createElement("hr", { style: { border: "none", borderTop: "1px solid rgba(128,128,128,0.2)", margin: "16px 0" } }),
-				react.createElement(ChannelManager, { relayBase: pub && pub.enabled && pub.addresses && pub.addresses.length ? pub.addresses[0] : null }),
+					h("div", { className: "rg-row", key: "btns" }, [
+						h(Btn, { key: "s", kind: "primary", onClick: saveSecurity }, secSaved ? "已保存" : "保存白名单"),
+						h(Btn, { key: "d", onClick: resetAllow }, "恢复默认放行"),
+					]),
+				]),
+
+				// 对外监听
+				h(Card, { key: "pub", title: "对外监听", hint: "中继到本机 DSH，默认关闭，重启不自动恢复" }, [
+					h("div", { className: "rg-row", key: "row" }, [
+						h("span", { className: "rg-label", key: "l", style: { margin: 0 } }, "端口"),
+						h("input", {
+							key: "p", type: "number", min: 1, max: 65535, value: pubPort, className: "rg-input",
+							onChange: (e) => setPubPort(e.target.value), style: { width: "96px" },
+						}),
+						h(Btn, { key: "t", kind: pub && pub.enabled ? "danger" : "ok", onClick: togglePub }, pub && pub.enabled ? "关闭对外" : "开启对外"),
+						h(Pill, { key: "s", tone: pub && pub.enabled ? "ok" : "off" }, pub && pub.enabled ? "0.0.0.0:" + pub.port + " 已监听" : "仅本机"),
+					]),
+					pub && pub.enabled ? h(Pre, {
+						key: "info", tone: "warn",
+						text: [
+							"外部机器可用地址：",
+							...(pub.addresses && pub.addresses.length ? pub.addresses.map((a) => "  " + a) : ["  （未检测到非回环网卡地址）"]),
+							"",
+							"只转发白名单路径，其余 403；/_gw 管理接口永不对外。",
+							"命中次数：" + (pub.hits || 0),
+							"⚠ 明文 HTTP 传 token，跨网段请加 TLS 反代与 IP 白名单。",
+						].join("\n"),
+					}) : null,
+				]),
+
+				// MCP
+				h(Card, { key: "mcp", title: "MCP 服务", hint: "给其他 agent 连的统一入口（JSON-RPC / SSE）" }, [
+					h("div", { className: "rg-row", key: "row" }, [
+						h(Btn, { key: "t", kind: mcpInfo && mcpInfo.enabled ? "danger" : "ok", onClick: toggleMcp }, mcpInfo && mcpInfo.enabled ? "关闭 MCP" : "开启 MCP"),
+						mcpInfo && mcpInfo.enabled ? h(Btn, { key: "r", kind: "warn", onClick: rotateMcp }, "换 Token") : null,
+						h(Pill, { key: "s", tone: mcpInfo && mcpInfo.enabled ? "ok" : "off" }, mcpInfo && mcpInfo.enabled ? "已开启（" + (mcpInfo.tools ? mcpInfo.tools.length : 0) + " 个工具）" : "未开启"),
+					]),
+					mcpInfo && mcpInfo.enabled ? h("div", { className: "rg-row", key: "addr" }, [
+						h("span", { className: "rg-code-inline", key: "u", style: { flex: "1 1 260px" } }, mcpUrl),
+						h(Btn, { key: "c", sm: true, onClick: () => copyMcp(mcpUrl, "url") }, mcpCopied === "url" ? "已复制" : "复制地址"),
+						mcpInfo.token ? h(Btn, { key: "t", sm: true, onClick: () => copyMcp(mcpInfo.token, "tok") }, mcpCopied === "tok" ? "已复制" : "复制 Token") : null,
+					]) : null,
+					mcpInfo && mcpInfo.enabled ? h(Pre, {
+						key: "info", tone: "accent",
+						text: [
+							"Token：" + (mcpInfo.token || "（未认证，见管理 Token）"),
+							"鉴权：请求头 x-api-key 或 Authorization: Bearer <token>",
+							"",
+							"工具：" + (mcpInfo.tools || []).join(", "),
+							"",
+							"客户端配置：",
+							'{"type":"http","url":"' + mcpUrl + '","headers":{"x-api-key":"<token>"}}',
+							"",
+							"流式回包：请求头加 Accept: text/event-stream；旧版客户端可用 type: \"sse\"。",
+						].join("\n"),
+					}) : null,
+				]),
+
+				// 工具
+				h(Card, { key: "tools", title: "配置与文档", hint: "脱敏展示，令牌不通过接口返回" }, [
+					h("div", { className: "rg-row", key: "row" }, [
+						h(Btn, { key: "c", kind: "warn", onClick: openConfig }, configView ? "收起配置文件" : "打开配置文件"),
+						h(Btn, { key: "d", kind: "primary", onClick: downloadDoc }, docState || "下载使用说明"),
+					]),
+					configView ? h(Pre, { key: "cfg", text: "路径：" + configView.path + "\n\n" + JSON.stringify(configView.config, null, 2) }) : null,
+					h("div", { className: "rg-note", key: "ep" },
+						"控制端点 " + origin + "/api/dsh/_gw · 业务端点 " + origin + "/api/dsh"),
+				]),
+
+				h("hr", { className: "rg-divider", key: "hr" }),
+				h(ChannelManager, { key: "channels", relayBase: publicBase }),
 			]);
 		}
-
-		const origin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:37901";
 
 		function apply(ctx) {
 			const slots = ctx.get("slots");
 			if (slots === undefined) return;
 			slots.inject("sidebar.footer.action", () => slots.register(
 				{ name: "sidebar.footer.action", id: "rocky-gateway", order: 20, label: "磐石" },
-				(props) => react.createElement(GatewayIcon, { wide: props.wide })
+				(props) => h(GatewayIcon, { wide: props.wide })
 			));
 			slots.inject("settings.section", () => slots.register(
 				{ name: "settings.section", id: "rocky-gateway", order: 50, label: "磐石网关" },
-				(props) => react.createElement(GatewaySettings, { close: props.close })
+				(props) => h(GatewaySettings, { close: props.close })
 			));
 		}
 
