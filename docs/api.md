@@ -780,3 +780,85 @@ curl -G 'http://<host>/api/dsh/history' \
 1. 主 Bot 必须在线且空闲，忙时会排队或超时
 2. `ok:false` 不代表一定失败，稍后 `GET /chats` 确认
 3. 重名会被主 Bot 拒绝或改名，建议先查重
+
+---
+
+## 10. MCP 服务
+
+插件内置一个 MCP（Model Context Protocol）服务器，其他 agent 接上后可以直接操作 Bot、群聊、通道和历史，不用自己拼 HTTP 调用。
+
+### 10.1 开关与信息
+
+`GET /api/dsh/_gw/mcp`（admin token）：
+
+```json
+{
+  "enabled": true,
+  "url": "http://127.0.0.1:37901/api/dsh/mcp",
+  "token": "mcp-…",
+  "requests": 12,
+  "lastAt": 1795050578619,
+  "tools": ["list_chats", "list_channels", "..."]
+}
+```
+
+`POST /api/dsh/_gw/mcp`（admin token）开关或换 token：
+
+```bash
+curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
+  -d '{"enabled":true}' http://127.0.0.1:37901/api/dsh/_gw/mcp
+
+# 只换 token
+curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"rotate":true}' http://127.0.0.1:37901/api/dsh/_gw/mcp
+```
+
+- 开关状态与 token 持久化在 `gateway-config.json`，重启自动恢复
+- 开启对外监听时，MCP 也走对外地址：`http://<IP>:8787/api/dsh/mcp`
+
+### 10.2 协议
+
+- JSON-RPC 2.0，**POST** 到 `/api/dsh/mcp`
+- 支持：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`
+- 不支持 SSE 流（GET 返回 405），响应是普通 JSON
+- 鉴权：请求头 `x-api-key: <MCP token>` 或 `Authorization: Bearer <MCP token>`；admin token 也可
+
+```bash
+curl -X POST 'http://127.0.0.1:37901/api/dsh/mcp' \
+  -H 'x-api-key: <MCP token>' -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_chats","arguments":{}}}'
+```
+
+### 10.3 工具清单
+
+| 工具 | 作用 |
+|---|---|
+| `list_chats` | 所有 Bot 与群聊，含通道 id、endpoint |
+| `list_channels` | 全部通道（含 token） |
+| `channel_info` | 单条通道的目标与信息 |
+| `send_message` | 往通道发消息 |
+| `read_messages` | 读通道新消息（`since`） |
+| `read_history` | 读通道所属会话的完整历史 |
+| `create_channel` | 给现有 Bot/群聊建通道 |
+| `create_bot` | 创建 Bot（主 Bot 执行，可自动建通道） |
+| `create_group` | 创建群聊（主 Bot 执行，可自动建通道） |
+| `notify_bot` | 直接注入消息给 Bot（不等回复） |
+| `bot_replies` | 读 Bot 被注入轮次的回复 |
+| `history_by_session` | 按 Bot 名字/session 读历史 |
+
+### 10.4 客户端配置示例
+
+```json
+{
+  "mcpServers": {
+    "rocky-gateway": {
+      "type": "http",
+      "url": "http://127.0.0.1:37901/api/dsh/mcp",
+      "headers": { "x-api-key": "mcp-…" }
+    }
+  }
+}
+```
+
+不同客户端的字段名可能是 `transport: "http"` / `streamable-http`，按客户端文档调整即可。
+

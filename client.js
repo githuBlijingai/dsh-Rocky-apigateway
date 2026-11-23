@@ -281,6 +281,8 @@ window.__ModuleLoader__.load({
 			const [docState, setDocState] = react.useState("");
 			const [pub, setPub] = react.useState(null);
 			const [pubPort, setPubPort] = react.useState(8787);
+			const [mcpInfo, setMcpInfo] = react.useState(null);
+			const [mcpCopied, setMcpCopied] = react.useState("");
 
 			react.useEffect(() => {
 				if (status && status.adminToken) setToken(status.adminToken);
@@ -293,6 +295,28 @@ window.__ModuleLoader__.load({
 				}).catch(() => {});
 			}, []);
 			react.useEffect(() => { loadPub() }, [loadPub]);
+
+			const loadMcp = react.useCallback(() => {
+				ctl("/mcp").then(setMcpInfo).catch(() => {});
+			}, []);
+			react.useEffect(() => { loadMcp() }, [loadMcp]);
+
+			const toggleMcp = async () => {
+				setError(null);
+				try {
+					const r = await ctl("/mcp", "POST", { enabled: !(mcpInfo && mcpInfo.enabled) });
+					setMcpInfo(r);
+				} catch (e) { setError("MCP: " + e.message); }
+			};
+			const rotateMcp = async () => {
+				try {
+					const r = await ctl("/mcp", "POST", { enabled: !!(mcpInfo && mcpInfo.enabled), rotate: true });
+					setMcpInfo(r);
+				} catch (e) { setError("MCP: " + e.message); }
+			};
+			const copyMcp = (text, tag) => {
+				try { navigator.clipboard.writeText(text); setMcpCopied(tag); setTimeout(() => setMcpCopied(""), 1500); } catch (e) {}
+			};
 
 			const togglePub = async () => {
 				setError(null);
@@ -411,6 +435,43 @@ window.__ModuleLoader__.load({
 					"只转发 /api/dsh/*，其他路径一律 403；需要 token 才能调用。",
 					"命中次数：" + (pub.hits || 0),
 					"⚠ 明文 HTTP 传 token，跨网段建议再加 TLS 反代与 IP 白名单。",
+				].join("\n"))) : null,
+				row(react.createElement("div", { style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } }, [
+					react.createElement("span", { key: "l", style: Object.assign({}, S.muted, { fontSize: "13px" }) }, "MCP 服务"),
+					react.createElement("button", {
+						key: "t", onClick: toggleMcp,
+						style: Object.assign({}, S.btn(mcpInfo && mcpInfo.enabled ? "#f08a6a" : "#4fc47a"), { padding: "5px 14px", fontSize: "13px" }),
+					}, mcpInfo && mcpInfo.enabled ? "关闭 MCP" : "开启 MCP"),
+					mcpInfo && mcpInfo.enabled ? react.createElement("button", {
+						key: "r", onClick: rotateMcp,
+						style: Object.assign({}, S.btn("#c9a227"), { padding: "5px 10px", fontSize: "12px" }),
+					}, "换 Token") : null,
+					react.createElement("span", {
+						key: "s",
+						style: { fontSize: "12px", color: mcpInfo && mcpInfo.enabled ? "#4fc47a" : "rgba(160,160,160,0.8)" },
+					}, mcpInfo && mcpInfo.enabled ? "● 已开启（" + (mcpInfo.tools ? mcpInfo.tools.length : 0) + " 个工具）" : "○ 未开启"),
+				])),
+				mcpInfo && mcpInfo.enabled ? row(react.createElement("div", {
+					style: {
+						padding: "8px 10px", borderRadius: "8px", fontFamily: "monospace", fontSize: "12px",
+						background: "rgba(110,170,240,0.08)", border: "1px solid rgba(110,170,240,0.35)",
+						wordBreak: "break-all", whiteSpace: "pre-wrap",
+					},
+				}, [
+					"地址：" + (pub && pub.enabled && pub.addresses && pub.addresses.length
+						? pub.addresses[0].replace(/\/api\/dsh$/, "") + "/api/dsh/mcp"
+						: mcpInfo.url),
+					"Token：" + mcpInfo.token,
+					"鉴权：请求头 x-api-key 或 Authorization: Bearer <token>",
+					"",
+					"工具：" + (mcpInfo.tools || []).join(", "),
+					"",
+					"用法示例（POST JSON-RPC）：",
+					'curl -X POST <地址> -H "x-api-key: <token>" -H "Content-Type: application/json" \\',
+					'  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_chats","arguments":{}}}\'',
+					"",
+					"客户端配置（Claude Desktop / 任意 MCP 客户端）：",
+					'{"type":"http","url":"<地址>","headers":{"x-api-key":"<token>"}}',
 				].join("\n"))) : null,
 				row(react.createElement("div", null, [
 					react.createElement("button", {

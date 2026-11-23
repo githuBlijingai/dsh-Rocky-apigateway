@@ -41,6 +41,9 @@ const pending = new Map()
 // ---------- 对外监听（只转发 /api/dsh/*，其他路径一律拒绝） ----------
 const publicRelay = { enabled: false, port: 8787, server: null, hits: 0, lastHitAt: 0, startedAt: 0 }
 
+// ---------- MCP 服务（HTTP JSON-RPC，给其他 agent 连接） ----------
+const mcp = { enabled: false, token: '', server: null, requests: 0, lastAt: 0 }
+
 // ---------- Bot 会话桥（双向通信） ----------
 const bridgeReplies = new Map()   // sessionId -> [{id, ts, text, replyTo}]
 const bridgePending = new Map()   // sessionId -> { notifyId, active, buf[], at }
@@ -74,6 +77,7 @@ function persistConfig() {
     adminToken,
     enabled: bizEnabled,
     publicRelay: { enabled: publicRelay.enabled, port: publicRelay.port },
+    mcp: { enabled: mcp.enabled, token: mcp.token },
   })
 }
 
@@ -83,6 +87,10 @@ function restore() {
   const sw = readJsonFile('workspaces.json')
   if (Array.isArray(sw)) for (const w of sw) if (w && w.id) workspaces.set(w.id, w)
   const cfg = readJsonFile('gateway-config.json')
+  if (cfg && cfg.mcp) {
+    mcp.enabled = cfg.mcp.enabled === true
+    if (typeof cfg.mcp.token === 'string') mcp.token = cfg.mcp.token
+  }
   if (cfg && cfg.publicRelay) {
     publicRelay.enabled = cfg.publicRelay.enabled === true
     if (Number.isInteger(cfg.publicRelay.port) && cfg.publicRelay.port > 0) publicRelay.port = cfg.publicRelay.port
@@ -596,6 +604,241 @@ function listLocalIpv4() {
   } catch {
     return []
   }
+}
+
+// ---------- MCP 服务 ----------
+const MCP_PATH = '/api/dsh/mcp'
+
+function mcpTools() {
+  const tool = (name, description, inputSchema) => ({ name, description, inputSchema })
+  const empty = { type: 'object', properties: {} }
+  const channelId = { type: 'string', description: '通道 id（ch-…）' }
+  return [
+    tool('list_chats', '列出所有 Bot 与群聊，以及它们已有的通道 id、名称、endpoint（不含 token）', empty),
+    tool('list_channels', '列出全部通道（管理员视角，含 token）', empty),
+    tool('channel_info', '查看某条通道的目标与基本信息', { type: 'object', properties: { channelId }, required: ['channelId'] }),
+    tool('send_message', '往某条通道发一条消息（Bot 会话或群聊）', {
+      type: 'object',
+      properties: { channelId, text: { type: 'string' }, from: { type: 'string', description: '来源标注，可选' } },
+      required: ['channelId', 'text'],
+    }),
+    tool('read_messages', '读取通道的新消息（since 为毫秒时间戳，只取更新的）', {
+      type: 'object',
+      properties: { channelId, since: { type: 'number' } },
+      required: ['channelId'],
+    }),
+    tool('read_history', '读取通道所属会话的完整历史（跨重启保留）', {
+      type: 'object',
+      properties: { channelId, limit: { type: 'number', description: '默认 100，最大 500' }, since: { type: 'number' } },
+      required: ['channelId'],
+    }),
+    tool('create_channel', '给现有 Bot 或群聊建一条通道', {
+      type: 'object',
+      properties: {
+        type: { type: 'string', enum: ['bot', 'group'] },
+        target: { type: 'string', description: 'Bot 或群聊的名字 / session id' },
+        name: { type: 'string' },
+      },
+      required: ['type', 'target'],
+    }),
+    tool('create_bot', '创建一个 Bot（由团队主 Bot 执行，成功后自动建通道）', {
+      type: 'object',
+      properties: {
+        name: { type: 'string' }, role: { type: 'string' }, instructions: { type: 'string' },
+        channelName: { type: 'string' }, channel: { type: 'boolean' },
+      },
+      required: ['name'],
+    }),
+    tool('create_group', '创建一个群聊（由团队主 Bot 执行，成功后自动建通道）', {
+      type: 'object',
+      properties: {
+        name: { type: 'string' }, members: { type: 'array', items: { type: 'string' } },
+        admin: { type: 'string' }, channelName: { type: 'string' }, channel: { type: 'boolean' },
+      },
+      required: ['name', 'members'],
+    }),
+    tool('notify_bot', '直接给某个 Bot 注入一条消息（不等待回复）', {
+      type: 'object',
+      properties: { bot: { type: 'string' }, text: { type: 'string' }, from: { type: 'string' } },
+      required: ['bot', 'text'],
+    }),
+    tool('bot_replies', '读取某个 Bot 被注入轮次的回复', {
+      type: 'object',
+      properties: { bot: { type: 'string' }, since: { type: 'number' } },
+      required: ['bot'],
+    }),
+    tool('history_by_session', '按 Bot 名字或 session id 读历史（不需要通道）', {
+      type: 'object',
+      properties: { session: { type: 'string' }, limit: { type: 'number' } },
+      required: ['session'],
+    }),
+  ]
+}
+
+function mcpAuth(req, url) {
+  const key = authKey(req) || (url && url.searchParams ? url.searchParams.get('token') : null)
+  if (!key) throw httpError(401, 'MCP token required (header x-api-key or Authorization: Bearer)')
+  if (mcp.token && key === mcp.token) return
+  if (key === adminToken) return
+  throw httpError(401, 'invalid MCP token')
+}
+
+async function mcpToolCall(ctx, name, args, origin) {
+  const a = args || {}
+  switch (name) {
+    case 'list_chats': {
+      const chats = listChats(origin)
+      return {
+        bots: chats.bots.map((b) => ({ name: b.name, id: b.id, role: b.role, channel: b.channel ? { id: b.channel.id, name: b.channel.name, endpoint: b.channel.endpoint } : null })),
+        groups: chats.groups.map((g) => ({ name: g.name, id: g.id, members: g.members, channel: g.channel ? { id: g.channel.id, name: g.channel.name, endpoint: g.channel.endpoint } : null })),
+      }
+    }
+    case 'list_channels': return { channels: listChannels(origin) }
+    case 'channel_info': {
+      const c = channels.get(a.channelId)
+      if (!c) throw httpError(404, 'channel not found')
+      return { channel: channelPublic(c, origin), target: c.targetName, type: c.type }
+    }
+    case 'send_message': {
+      const c = channels.get(a.channelId)
+      if (!c) throw httpError(404, 'channel not found')
+      return channelSend(ctx, c, { text: a.text, from: a.from })
+    }
+    case 'read_messages': {
+      const c = channels.get(a.channelId)
+      if (!c) throw httpError(404, 'channel not found')
+      return channelMessages(c, Number(a.since || 0))
+    }
+    case 'read_history': {
+      const c = channels.get(a.channelId)
+      if (!c) throw httpError(404, 'channel not found')
+      const limit = Math.min(Math.max(Number(a.limit || 100), 1), 500)
+      return channelHistory(ctx, c, Number(a.since || 0), limit)
+    }
+    case 'create_channel': return createChannel({ type: a.type, target: a.target, name: a.name })
+    case 'create_bot': return createBotViaAgent(ctx, a)
+    case 'create_group': return createGroupViaAgent(ctx, a)
+    case 'notify_bot': return notifyBot(ctx, { bot: a.bot, text: a.text, from: a.from })
+    case 'bot_replies': return listReplies(a.bot, a.since)
+    case 'history_by_session': {
+      const target = resolveBotSession(a.session)
+      const limit = Math.min(Math.max(Number(a.limit || 100), 1), 500)
+      return { sessionId: target.id, name: target.name, messages: await readBotHistory(ctx, target.id, 0, limit) }
+    }
+    default: throw httpError(400, 'unknown tool: ' + name)
+  }
+}
+
+function mcpRespond(res, payload, status) {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, Authorization, Mcp-Session-Id')
+  res.writeHead(status || 200)
+  res.end(JSON.stringify(payload))
+}
+
+async function mcpHandler(ctx, req, res) {
+  const url = new URL(req.url || '/', 'http://localhost')
+  res.setHeader('Access-Control-Allow-Origin', '*')
+  res.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS')
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key, Authorization, Mcp-Session-Id, MCP-Protocol-Version')
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return }
+  try {
+    mcpAuth(req, url)
+  } catch (err) {
+    mcpRespond(res, { error: err.message }, err.statusCode || 401)
+    return
+  }
+  mcp.requests += 1
+  mcp.lastAt = Date.now()
+  if (req.method === 'GET') {
+    // Streamable HTTP 的事件流这里不提供，明确告诉客户端用 POST。
+    mcpRespond(res, { error: 'this MCP endpoint accepts POST JSON-RPC only' }, 405)
+    return
+  }
+  if (req.method !== 'POST') { mcpRespond(res, { error: 'method not allowed' }, 405); return }
+  let body
+  try { body = await readJson(req) } catch (err) { mcpRespond(res, { error: 'invalid JSON' }, 400); return }
+  const requests = Array.isArray(body) ? body : [body]
+  const responses = []
+  for (const rpc of requests) {
+    const id = rpc && rpc.id
+    try {
+      if (!rpc || rpc.jsonrpc !== '2.0' || typeof rpc.method !== 'string') {
+        if (id !== undefined) responses.push({ jsonrpc: '2.0', id, error: { code: -32600, message: 'invalid request' } })
+        continue
+      }
+      const params = rpc.params || {}
+      if (rpc.method === 'initialize') {
+        responses.push({
+          jsonrpc: '2.0', id,
+          result: {
+            protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: 'rocky-gateway', version: '1.0.0' },
+            instructions: '磐石网关：操作 DSH 上的 Bot 会话、群聊、通道与历史。先用 list_chats 看有哪些目标，再用 send_message / read_messages 或 read_history。',
+          },
+        })
+      } else if (rpc.method === 'notifications/initialized' || rpc.method === 'notifications/cancelled') {
+        if (id !== undefined) responses.push({ jsonrpc: '2.0', id, result: {} })
+      } else if (rpc.method === 'ping') {
+        responses.push({ jsonrpc: '2.0', id, result: {} })
+      } else if (rpc.method === 'tools/list') {
+        responses.push({ jsonrpc: '2.0', id, result: { tools: mcpTools() } })
+      } else if (rpc.method === 'tools/call') {
+        const name = params.name
+        try {
+          const origin = (req.headers['x-forwarded-proto'] || 'http') + '://' + (req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1')
+          const data = await mcpToolCall(ctx, name, params.arguments, origin)
+          responses.push({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }], isError: false } })
+        } catch (err) {
+          responses.push({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'ERROR: ' + (err && err.message ? err.message : String(err)) }], isError: true } })
+        }
+      } else if (rpc.method === 'prompts/list' || rpc.method === 'resources/list') {
+        responses.push({ jsonrpc: '2.0', id, result: {} })
+      } else {
+        if (id !== undefined) responses.push({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found: ' + rpc.method } })
+      }
+    } catch (err) {
+      if (id !== undefined) responses.push({ jsonrpc: '2.0', id, error: { code: -32603, message: err && err.message ? err.message : String(err) } })
+    }
+  }
+  if (responses.length === 0) { res.writeHead(202); res.end(); return }
+  mcpRespond(res, Array.isArray(body) ? responses : responses[0])
+}
+
+function mcpPublicStatus(origin) {
+  const base = origin || 'http://127.0.0.1:37901'
+  return {
+    enabled: mcp.enabled,
+    url: base + MCP_PATH,
+    token: mcp.token,
+    requests: mcp.requests,
+    lastAt: mcp.lastAt || null,
+    tools: mcpTools().map((t) => t.name),
+  }
+}
+
+function startMcp(ctx) {
+  if (mcp.server) return
+  const webServer = ctx.get('webServer')
+  if (!webServer) throw httpError(503, 'webServer unavailable')
+  if (!mcp.token) mcp.token = 'mcp-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 10)
+  // 热重载后旧实例的注册可能还在；挂在 ctx 上的 disposer 跨重载保留，先清掉避免旧处理器抢先。
+  const prev = ctx.__rockyMcpDisposer
+  if (typeof prev === 'function') { try { prev() } catch {} }
+  mcp.server = webServer.register({ kind: 'prefix', path: MCP_PATH, handler: (req, res) => mcpHandler(ctx, req, res) })
+  ctx.__rockyMcpDisposer = mcp.server
+  mcp.enabled = true
+}
+
+function stopMcp() {
+  if (lastCtx && typeof lastCtx.__rockyMcpDisposer === 'function') {
+    try { lastCtx.__rockyMcpDisposer() } catch {}
+    lastCtx.__rockyMcpDisposer = undefined
+  }
+  if (mcp.server) { try { mcp.server() } catch {} mcp.server = null }
+  mcp.enabled = false
 }
 
 function sendJson(res, status, payload) {
@@ -1261,6 +1504,17 @@ function buildControlHandler(ctx) {
         sendJson(res, 200, { enabled: bizEnabled })
         return
       }
+      if (op === 'mcp') {
+        if (req.method === 'GET') { sendJson(res, 200, mcpPublicStatus()); return }
+        if (req.method !== 'POST') throw httpError(405, 'method not allowed')
+        const args = await readJson(req)
+        if (args && args.rotate === true) { mcp.token = 'mcp-' + Math.random().toString(36).slice(2, 12) + Math.random().toString(36).slice(2, 10) }
+        if (args && args.enabled === true) startMcp(ctx)
+        else stopMcp()
+        persistConfig()
+        sendJson(res, 200, mcpPublicStatus())
+        return
+      }
       if (op === 'public') {
         if (req.method === 'GET') { sendJson(res, 200, publicRelayStatus()); return }
         if (req.method !== 'POST') throw httpError(405, 'method not allowed')
@@ -1272,6 +1526,7 @@ function buildControlHandler(ctx) {
           await new Promise((r) => setTimeout(r, 120))
         } else {
           stopPublicRelay()
+      stopMcp()
           persistConfig()
         }
         sendJson(res, 200, publicRelayStatus())
@@ -1327,6 +1582,9 @@ export function apply(ctx) {
       try { startPublicRelay(publicRelay.port) } catch (err) { console.error('[rocky-gateway] public relay restore failed: ' + (err && err.message ? err.message : err)) }
     }
     bindBridgeListener(ctx)
+    if (mcp.enabled) {
+      try { startMcp(ctx) } catch (err) { console.error('[rocky-gateway] mcp restore failed: ' + (err && err.message ? err.message : err)) }
+    }
 
     const webServer = ctx.get('webServer')
     if (!webServer) {
