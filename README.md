@@ -4,7 +4,7 @@
 > 附带管理界面与内置文档。
 >
 > - 系统级安装：`dsh plugin --profile ds-bot add "file:/home/lijinghai/DS Bot/rocky-gateway"`
-> - 版本：1.0.5
+> - 版本：1.0.6
 > - 手册：`docs/manual.md`（英文；设置页「下载使用说明」下载同一份），API 细节见 `docs/api.md`
 
 ---

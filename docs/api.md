@@ -116,7 +116,7 @@ DSH 业务系统 HTTP API 网关对外接口的完整参考。对接开发请以
 {
   "corsOrigins": ["https://ops.example.com"],
   "relayAllow": ["/api/dsh/ch/", "/api/dsh/mcp"],
-  "defaultRelayAllow": ["/api/dsh/ch/", "/api/dsh/history", "/api/dsh/mcp", "/api/dsh/bots", "/api/dsh/channels", "/api/dsh/health"]
+  "defaultRelayAllow": ["/api/dsh/ch/", "/api/dsh/history", "/api/dsh/mcp", "/api/dsh/bots", "/api/dsh/channels", "/api/dsh/chats", "/api/dsh/targets", "/api/dsh/health"]
 }
 ```
 
@@ -136,7 +136,7 @@ curl -X POST -H "x-api-key: <adminToken>" -H 'Content-Type: application/json' \
 
 DSH 自身拒绝绑定 wildcard 地址，插件用内建中继实现等效效果：在 `0.0.0.0:<port>` 监听，只转发**白名单**路径，其余返回 403：
 
-`/api/dsh/ch/`、`/api/dsh/history`、`/api/dsh/mcp`、`/api/dsh/bots`、`/api/dsh/channels`、`/api/dsh/health`。
+`/api/dsh/ch/`、`/api/dsh/history`、`/api/dsh/mcp`、`/api/dsh/bots`、`/api/dsh/channels`、`/api/dsh/chats`、`/api/dsh/targets`、`/api/dsh/health`。
 
 管理接口 `/api/dsh/_gw/*` **永远不对外**。
 

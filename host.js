@@ -130,7 +130,15 @@ function restore() {
     bizEnabled = !!cfg.enabled
     if (Array.isArray(cfg.corsOrigins)) for (const o of cfg.corsOrigins) if (typeof o === 'string' && o) CORS_ORIGINS.add(o)
     if (Array.isArray(cfg.relayAllow) && cfg.relayAllow.length > 0) {
-      try { relayAllow = normalizeRelayAllow(cfg.relayAllow) } catch { relayAllow = [...DEFAULT_RELAY_ALLOW] }
+      const sameAsLegacy = cfg.relayAllow.length === LEGACY_DEFAULT_RELAY_ALLOW.length &&
+        cfg.relayAllow.every((v) => LEGACY_DEFAULT_RELAY_ALLOW.includes(v))
+      if (sameAsLegacy) {
+        // 老版本存下来的默认列表：升级成新默认（补上 chats / targets）
+        relayAllow = [...DEFAULT_RELAY_ALLOW]
+        persistConfig()
+      } else {
+        try { relayAllow = normalizeRelayAllow(cfg.relayAllow) } catch { relayAllow = [...DEFAULT_RELAY_ALLOW] }
+      }
     }
     if (typeof cfg.workspaceRoot === 'string' && cfg.workspaceRoot) workspaceRoot = cfg.workspaceRoot
   }
@@ -628,8 +636,10 @@ function stopPublicRelay() {
 
 // 对外中继只放行明确列出的业务路径：管理接口 /_gw 永远不出去。
 // 列表可在设置页修改（POST /_gw/security），但 /_gw 无论怎么配都会被强制排除。
-const DEFAULT_RELAY_ALLOW = ['/api/dsh/ch/', '/api/dsh/history', '/api/dsh/mcp', '/api/dsh/bots', '/api/dsh/channels', '/api/dsh/health']
+const DEFAULT_RELAY_ALLOW = ['/api/dsh/ch/', '/api/dsh/history', '/api/dsh/mcp', '/api/dsh/bots', '/api/dsh/channels', '/api/dsh/chats', '/api/dsh/targets', '/api/dsh/health']
 let relayAllow = [...DEFAULT_RELAY_ALLOW]
+// 1.0.6 之前的内置默认值；只用来做一次性迁移，用户改过的不动
+const LEGACY_DEFAULT_RELAY_ALLOW = ['/api/dsh/ch/', '/api/dsh/history', '/api/dsh/mcp', '/api/dsh/bots', '/api/dsh/channels', '/api/dsh/health']
 
 function normalizeRelayAllow(list) {
   if (!Array.isArray(list)) throw httpError(400, 'relayAllow must be an array of paths')

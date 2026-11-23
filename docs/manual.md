@@ -1,6 +1,6 @@
 # Rocky Gateway — Operations Manual
 
-Version 1.0.5 · A DSH plugin that exposes Bots, group chats, channels and an MCP server over HTTP.
+Version 1.0.6 · A DSH plugin that exposes Bots, group chats, channels and an MCP server over HTTP.
 
 > This is the single manual for the plugin. It replaces the two earlier Chinese handbooks
 > (usage manual and external-integration guide), which covered the same ground.
@@ -193,7 +193,7 @@ The relay binds `0.0.0.0:<port>` and proxies to the local DSH web server.
 - **Off by default, and it does not come back after a restart.** Enable it explicitly each time.
 - Default allow-list (everything else is `403`):
   `/api/dsh/ch/`, `/api/dsh/history`, `/api/dsh/mcp`, `/api/dsh/bots`, `/api/dsh/channels`,
-  `/api/dsh/health`. Edit it in the settings UI; entries must start with `/api/dsh/`, wildcards are
+  `/api/dsh/chats`, `/api/dsh/targets`, `/api/dsh/health`. Edit it in the settings UI; entries must start with `/api/dsh/`, wildcards are
   rejected, and `/_gw` is always stripped.
 - `/api/dsh/_gw/*` is never exposed. Admin endpoints stay local-only.
 - Requests are forwarded with `X-Forwarded-Host/Proto/For`, so returned channel `endpoint`s use the
@@ -238,6 +238,8 @@ required per request; treat them as bearer secrets.
 
 ## 10. Changelog
 
+- **1.0.6** — `/api/dsh/chats` and `/api/dsh/targets` added to the default relay allow-list so
+  browser clients (e.g. jcssznzs workbench) work through the public relay.
 - **1.0.5** — In-UI usage guide rewritten into five sections (credentials, channels, MCP, relay,
   limits/troubleshooting); the help panel now matches the 1.0.2+ security model.
 - **1.0.4** — Settings page redesigned: card layout, status pills, stat tiles, grouped sections,
